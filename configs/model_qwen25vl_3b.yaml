@@ -1,0 +1,5 @@
+model_name: Qwen/Qwen2.5-VL-3B-Instruct
+torch_dtype: bfloat16
+use_flash_attention: false
+device_map: auto
+max_pixels: 401408
