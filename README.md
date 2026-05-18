@@ -5,9 +5,9 @@ Qwen2.5-VL-3B, GRPO, and rule-based verifiable rewards on GeoQA geometry
 questions, with downstream transfer evaluation on an out-of-distribution
 MathVista subset.
 
-This repository is currently at **Stage 0**: repository scaffold and environment
-smoke test only. It does not process GeoQA or MathVista data, launch training,
-or run reinforcement learning.
+This repository is currently at **Stage 1**: repository scaffold, environment
+smoke test, and data preparation infrastructure. It does not launch training or
+run reinforcement learning.
 
 ## Setup
 
@@ -73,3 +73,85 @@ max_pixels: 401408
 The `max_pixels` value is intentionally conservative for a first smoke test.
 Use `CUDA_VISIBLE_DEVICES=0` for one GPU or `CUDA_VISIBLE_DEVICES=0,1` for two
 GPUs before running the script.
+
+## Data Schema
+
+Stage 1 converts GeoQA and MathVista raw files into a shared JSONL format:
+
+```json
+{
+  "id": "string",
+  "dataset": "geoqa",
+  "split": "train",
+  "image_path": "string or null",
+  "question": "string",
+  "choices": ["string"],
+  "answer": "string",
+  "answer_type": "numeric",
+  "solution": "string or null",
+  "metadata": {}
+}
+```
+
+Allowed dataset names are `geoqa` and `mathvista`. Allowed splits are `train`,
+`dev`, `test`, and `ood`. Allowed answer types are `numeric`, `choice`,
+`expression`, and `unknown`.
+
+## Data Preparation
+
+Place raw files under:
+
+```text
+data/raw/geoqa/
+data/raw/mathvista/
+```
+
+The preparation scripts scan `json`, `jsonl`, and `csv` files. They infer likely
+fields for question, answer, choices, solution, image path, split, and id. If
+multiple fields look equally plausible, the scripts print candidate field names
+and short examples for manual review. They do not download datasets.
+
+Prepare GeoQA:
+
+```bash
+cd visrlvr
+python scripts/01_prepare_geoqa.py
+```
+
+Expected outputs:
+
+```text
+data/processed/geoqa_train.jsonl
+data/processed/geoqa_dev.jsonl
+data/processed/geoqa_test.jsonl
+outputs/data_stats_geoqa.csv
+outputs/data_preview.md
+```
+
+Prepare MathVista OOD:
+
+```bash
+cd visrlvr
+python scripts/02_prepare_mathvista.py
+```
+
+Expected outputs:
+
+```text
+data/processed/mathvista_ood.jsonl
+outputs/data_stats_mathvista.csv
+outputs/data_preview.md
+```
+
+Inspect processed data:
+
+```bash
+cd visrlvr
+python scripts/03_inspect_data.py
+```
+
+You can also inspect specific files:
+
+```bash
+python scripts/03_inspect_data.py data/processed/geoqa_train.jsonl data/processed/mathvista_ood.jsonl
+```

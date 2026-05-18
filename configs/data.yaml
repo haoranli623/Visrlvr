@@ -1,0 +1,17 @@
+raw_dir: data/raw
+processed_dir: data/processed
+outputs_dir: outputs
+
+datasets:
+  geoqa:
+    raw_dir: data/raw/geoqa
+    image_dir: data/raw/geoqa
+    output_splits:
+      - train
+      - dev
+      - test
+  mathvista:
+    raw_dir: data/raw/mathvista
+    image_dir: data/raw/mathvista
+    output_splits:
+      - ood
