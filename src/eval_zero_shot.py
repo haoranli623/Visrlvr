@@ -1,0 +1,287 @@
+"""Zero-shot evaluation loop for Qwen2.5-VL on processed GeoQA."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+from PIL import Image
+
+from src.model_utils import (
+    is_cuda_oom,
+    load_qwen25vl_model_and_processor,
+    load_yaml,
+    generate_qwen25vl_response,
+)
+from src.prompts import build_geoqa_zero_shot_prompt
+from src.verifier import verify_answer
+
+
+ROOT_DIR = Path(__file__).resolve().parents[1]
+ANSWER_TAG_RE = re.compile(r"<answer>\s*.+?\s*</answer>", re.IGNORECASE | re.DOTALL)
+VALID_SPLITS = ("dev", "test")
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, default=ROOT_DIR / "configs" / "eval_zero_shot_geoqa.yaml")
+    parser.add_argument("--split", choices=["dev", "test", "all"], default="all")
+    parser.add_argument("--max_samples", type=int, default=None)
+    parser.add_argument("--temperature", type=float, default=None)
+    parser.add_argument("--max_new_tokens", type=int, default=None)
+    parser.add_argument("--output_dir", type=Path, default=None)
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    config = load_yaml(resolve_path(args.config))
+
+    model_config_path = resolve_path(Path(config.get("model_config", "configs/model_qwen25vl_3b.yaml")))
+    output_dir = resolve_path(args.output_dir or Path(config.get("output_dir", "outputs")))
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    generation_config = config.get("generation", {})
+    temperature = args.temperature
+    if temperature is None:
+        temperature = float(generation_config.get("temperature", 0.0))
+    max_new_tokens = args.max_new_tokens
+    if max_new_tokens is None:
+        max_new_tokens = int(generation_config.get("max_new_tokens", 512))
+    max_pixels = int(config.get("max_pixels", load_yaml(model_config_path).get("max_pixels", 401408)))
+
+    splits = list(VALID_SPLITS) if args.split == "all" else [args.split]
+    print("Loading Qwen2.5-VL zero-shot model...")
+    model, processor, model_config = load_qwen25vl_model_and_processor(
+        model_config_path=model_config_path,
+        max_pixels=max_pixels,
+    )
+    print(
+        f"Loaded {model_config['model_name']} with max_pixels={model_config['max_pixels']}, "
+        f"temperature={temperature}, max_new_tokens={max_new_tokens}."
+    )
+
+    all_metrics = {}
+    for split in splits:
+        split_metrics = evaluate_geoqa_split(
+            split=split,
+            config=config,
+            output_dir=output_dir,
+            model=model,
+            processor=processor,
+            max_samples=args.max_samples,
+            temperature=temperature,
+            max_new_tokens=max_new_tokens,
+        )
+        all_metrics[split] = split_metrics
+
+    metrics = {
+        "model_name": model_config["model_name"],
+        "max_pixels": model_config["max_pixels"],
+        "temperature": temperature,
+        "max_new_tokens": max_new_tokens,
+        "splits": all_metrics,
+        "overall": aggregate_metrics(all_metrics),
+    }
+    metrics_path = output_dir / "zero_shot_geoqa_metrics.json"
+    with metrics_path.open("w", encoding="utf-8") as handle:
+        json.dump(metrics, handle, indent=2, ensure_ascii=False)
+        handle.write("\n")
+    print(json.dumps(metrics, indent=2, ensure_ascii=False))
+    print(f"Wrote metrics to {display_path(metrics_path)}")
+    return 0
+
+
+def evaluate_geoqa_split(
+    split: str,
+    config: dict[str, Any],
+    output_dir: Path,
+    model: Any,
+    processor: Any,
+    max_samples: int | None,
+    temperature: float,
+    max_new_tokens: int,
+) -> dict[str, Any]:
+    split_path = resolve_path(Path(config["data"][split]))
+    records = read_jsonl(split_path)
+    if max_samples is not None:
+        records = records[:max_samples]
+
+    output_path = output_dir / f"zero_shot_geoqa_{split}_predictions.jsonl"
+    stats = {
+        "split": split,
+        "total": len(records),
+        "correct": 0,
+        "parsed": 0,
+        "formatted": 0,
+        "output_chars": 0,
+        "failed_inference_count": 0,
+    }
+
+    started_at = time.time()
+    with output_path.open("w", encoding="utf-8") as handle:
+        for index, record in enumerate(records, start=1):
+            result = evaluate_one_record(
+                record=record,
+                model=model,
+                processor=processor,
+                temperature=temperature,
+                max_new_tokens=max_new_tokens,
+            )
+            update_stats(stats, result)
+            handle.write(json.dumps(result, ensure_ascii=False) + "\n")
+
+            if index == 1 or index % 25 == 0 or index == len(records):
+                accuracy = stats["correct"] / index if index else 0.0
+                print(f"[{split}] {index}/{len(records)} accuracy={accuracy:.4f}")
+
+    metrics = finalize_stats(stats, elapsed_seconds=time.time() - started_at)
+    print(f"Wrote {split} predictions to {display_path(output_path)}")
+    return metrics
+
+
+def evaluate_one_record(
+    record: dict[str, Any],
+    model: Any,
+    processor: Any,
+    temperature: float,
+    max_new_tokens: int,
+) -> dict[str, Any]:
+    prompt = build_geoqa_zero_shot_prompt(record["question"], record.get("choices"))
+    prediction = ""
+    inference_error = None
+
+    try:
+        image = load_image(resolve_path(Path(record["image_path"])))
+        prediction = generate_qwen25vl_response(
+            model=model,
+            processor=processor,
+            image=image,
+            prompt=prompt,
+            max_new_tokens=max_new_tokens,
+            temperature=temperature,
+        )
+        verifier_result = verify_answer(prediction, record["answer"])
+    except Exception as exc:
+        inference_error = repr(exc)
+        if is_cuda_oom(exc):
+            print_cuda_oom_help(record["id"])
+        verifier_result = {
+            "is_correct": False,
+            "pred_answer": None,
+            "gold_answer": record["answer"],
+            "match_type": "none",
+            "error": inference_error,
+        }
+
+    return {
+        "id": record["id"],
+        "split": record["split"],
+        "image_path": record["image_path"],
+        "question": record["question"],
+        "choices": record.get("choices"),
+        "gold_answer": record["answer"],
+        "prompt": prompt,
+        "prediction": prediction,
+        "pred_answer": verifier_result["pred_answer"],
+        "is_correct": verifier_result["is_correct"],
+        "match_type": verifier_result["match_type"],
+        "verifier_error": verifier_result["error"],
+        "inference_error": inference_error,
+        "has_answer_tag": bool(ANSWER_TAG_RE.search(prediction)),
+        "output_chars": len(prediction),
+    }
+
+
+def update_stats(stats: dict[str, Any], result: dict[str, Any]) -> None:
+    stats["correct"] += int(result["is_correct"])
+    stats["parsed"] += int(result["pred_answer"] is not None)
+    stats["formatted"] += int(result["has_answer_tag"])
+    stats["output_chars"] += result["output_chars"]
+    stats["failed_inference_count"] += int(result["inference_error"] is not None)
+
+
+def finalize_stats(stats: dict[str, Any], elapsed_seconds: float) -> dict[str, Any]:
+    total = stats["total"]
+    return {
+        "split": stats["split"],
+        "total_samples": total,
+        "accuracy": stats["correct"] / total if total else 0.0,
+        "parse_rate": stats["parsed"] / total if total else 0.0,
+        "format_rate": stats["formatted"] / total if total else 0.0,
+        "avg_output_chars": stats["output_chars"] / total if total else 0.0,
+        "failed_inference_count": stats["failed_inference_count"],
+        "elapsed_seconds": elapsed_seconds,
+    }
+
+
+def aggregate_metrics(split_metrics: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    total = sum(metrics["total_samples"] for metrics in split_metrics.values())
+    if total == 0:
+        return {
+            "total_samples": 0,
+            "accuracy": 0.0,
+            "parse_rate": 0.0,
+            "format_rate": 0.0,
+            "avg_output_chars": 0.0,
+            "failed_inference_count": 0,
+        }
+
+    return {
+        "total_samples": total,
+        "accuracy": weighted_average(split_metrics, "accuracy", total),
+        "parse_rate": weighted_average(split_metrics, "parse_rate", total),
+        "format_rate": weighted_average(split_metrics, "format_rate", total),
+        "avg_output_chars": weighted_average(split_metrics, "avg_output_chars", total),
+        "failed_inference_count": sum(
+            metrics["failed_inference_count"] for metrics in split_metrics.values()
+        ),
+    }
+
+
+def weighted_average(split_metrics: dict[str, dict[str, Any]], key: str, total: int) -> float:
+    return sum(metrics[key] * metrics["total_samples"] for metrics in split_metrics.values()) / total
+
+
+def read_jsonl(path: Path) -> list[dict[str, Any]]:
+    if not path.exists():
+        raise FileNotFoundError(f"Missing processed GeoQA file: {path}")
+    records = []
+    with path.open("r", encoding="utf-8") as handle:
+        for line in handle:
+            if line.strip():
+                records.append(json.loads(line))
+    return records
+
+
+def load_image(path: Path) -> Image.Image:
+    if not path.exists():
+        raise FileNotFoundError(f"Missing image file: {path}")
+    with Image.open(path) as image:
+        return image.convert("RGB")
+
+
+def resolve_path(path: Path) -> Path:
+    return path if path.is_absolute() else ROOT_DIR / path
+
+
+def display_path(path: Path) -> str:
+    try:
+        return str(path.relative_to(ROOT_DIR))
+    except ValueError:
+        return str(path)
+
+
+def print_cuda_oom_help(example_id: str) -> None:
+    print(f"CUDA OOM while evaluating {example_id}.")
+    print("Suggestions: reduce max_pixels in configs/eval_zero_shot_geoqa.yaml,")
+    print("lower --max_new_tokens, use --max_samples for smoke tests, or restrict to fewer/larger GPUs.")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

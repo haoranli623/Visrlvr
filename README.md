@@ -5,9 +5,10 @@ Qwen2.5-VL-3B, GRPO, and rule-based verifiable rewards on GeoQA geometry
 questions, with downstream transfer evaluation on an out-of-distribution
 MathVista subset.
 
-This repository is currently at **Stage 2**: repository scaffold, environment
-smoke test, data preparation infrastructure, and rule-based verifier/reward
-functions. It does not launch training or run reinforcement learning.
+This repository is currently at **Stage 3**: repository scaffold, environment
+smoke test, data preparation infrastructure, rule-based verifier/reward
+functions, and zero-shot GeoQA evaluation. It does not launch training or run
+reinforcement learning.
 
 ## Setup
 
@@ -231,3 +232,44 @@ The GeoQA verifier check uses each processed sample's `solution` field as the
 predicted text and `answer` as the gold answer. The success rate should be high
 but may not be perfect because official solution strings vary in formatting and
 some end with option letters rather than explicit numeric answers.
+
+## Zero-Shot GeoQA Evaluation
+
+Stage 3 evaluates `Qwen/Qwen2.5-VL-3B-Instruct` directly on processed GeoQA
+`dev` and `test` splits without training. The evaluator loads the memory-safe
+model config from `configs/model_qwen25vl_3b.yaml`, applies the image
+`max_pixels` limit, prompts in Chinese, and verifies predictions with the Stage 2
+answer verifier.
+
+Smoke test on five dev samples:
+
+```bash
+cd visrlvr
+python scripts/05_eval_zero_shot_geoqa.py --split dev --max_samples 5
+```
+
+Full dev/test zero-shot evaluation:
+
+```bash
+cd visrlvr
+python scripts/05_eval_zero_shot_geoqa.py --split all
+```
+
+Optional generation controls:
+
+```bash
+python scripts/05_eval_zero_shot_geoqa.py --split test --temperature 0.0 --max_new_tokens 512
+```
+
+Expected outputs:
+
+```text
+outputs/zero_shot_geoqa_dev_predictions.jsonl
+outputs/zero_shot_geoqa_test_predictions.jsonl
+outputs/zero_shot_geoqa_metrics.json
+```
+
+Metrics include accuracy, parse rate, answer-tag format rate, average output
+length, total samples, and failed inference count. If CUDA runs out of memory,
+reduce `max_pixels` in `configs/eval_zero_shot_geoqa.yaml`, lower
+`--max_new_tokens`, or run a smaller `--max_samples` smoke test first.

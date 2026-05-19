@@ -1,0 +1,11 @@
+model_config: configs/model_qwen25vl_3b.yaml
+output_dir: outputs
+max_pixels: 401408
+
+data:
+  dev: data/processed/geoqa_dev.jsonl
+  test: data/processed/geoqa_test.jsonl
+
+generation:
+  temperature: 0.0
+  max_new_tokens: 512
