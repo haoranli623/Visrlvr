@@ -1,0 +1,20 @@
+# raw and processed data
+data/raw/
+data/processed/
+
+# outputs and logs
+outputs/
+logs/
+reports/
+
+# checkpoints
+checkpoints/
+wandb/
+
+# Python cache
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# environment
+.venv/
