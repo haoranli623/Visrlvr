@@ -5,9 +5,9 @@ Qwen2.5-VL-3B, GRPO, and rule-based verifiable rewards on GeoQA geometry
 questions, with downstream transfer evaluation on an out-of-distribution
 MathVista subset.
 
-This repository is currently at **Stage 1**: repository scaffold, environment
-smoke test, and data preparation infrastructure. It does not launch training or
-run reinforcement learning.
+This repository is currently at **Stage 2**: repository scaffold, environment
+smoke test, data preparation infrastructure, and rule-based verifier/reward
+functions. It does not launch training or run reinforcement learning.
 
 ## Setup
 
@@ -190,3 +190,44 @@ You can also inspect specific files:
 ```bash
 python scripts/03_inspect_data.py data/processed/geoqa_train.jsonl data/processed/mathvista_ood.jsonl
 ```
+
+## Answer Verifier And Rewards
+
+Stage 2 implements rule-based answer verification and reward functions for
+future RLVR/GRPO experiments. This stage does not load Qwen, start training, or
+call any model.
+
+The verifier supports:
+
+- final answer extraction from `<answer>...</answer>`
+- common English and Chinese answer patterns such as `answer is`, `therefore`,
+  `答案`, and `故选`
+- fallback extraction of the last numeric value in a completion
+- numeric matching with absolute and relative tolerance
+- symbolic matching through `sympy` when available
+
+Run the unit tests:
+
+```bash
+cd visrlvr
+pytest tests/test_verifier.py tests/test_rewards.py
+```
+
+Evaluate the verifier on processed GeoQA solution text:
+
+```bash
+cd visrlvr
+python scripts/04_test_verifier_on_geoqa.py
+```
+
+Expected outputs:
+
+```text
+outputs/verifier_geoqa_report.json
+outputs/verifier_geoqa_failures.jsonl
+```
+
+The GeoQA verifier check uses each processed sample's `solution` field as the
+predicted text and `answer` as the gold answer. The success rate should be high
+but may not be perfect because official solution strings vary in formatting and
+some end with option letters rather than explicit numeric answers.
