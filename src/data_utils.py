@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import csv
 import json
+import math
+import pickle
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
+from PIL import Image
 import yaml
 
 from src.schema import (
@@ -85,6 +88,7 @@ FIELD_ALIASES = {
 }
 
 CHOICE_LETTERS = ("A", "B", "C", "D", "E", "F")
+GEOQA_OFFICIAL_SPLITS: tuple[SplitName, ...] = ("train", "dev", "test")
 
 
 @dataclass
@@ -123,6 +127,25 @@ def display_path(path: Path) -> str:
         return str(path.relative_to(Path.cwd()))
     except ValueError:
         return str(path)
+
+
+def safe_stem(value: Any) -> str:
+    text = normalize_text(value) or "unknown"
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", text).strip("._") or "unknown"
+
+
+def to_jsonable(value: Any) -> Any:
+    if value is None or isinstance(value, (bool, str, int)):
+        return value
+    if isinstance(value, float):
+        return None if math.isnan(value) else value
+    if isinstance(value, dict):
+        return {str(key): to_jsonable(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [to_jsonable(item) for item in value]
+    if hasattr(value, "tolist"):
+        return to_jsonable(value.tolist())
+    return normalize_text(value)
 
 
 def load_raw_file(path: Path) -> RawFile:
@@ -420,6 +443,150 @@ def normalize_image_path(value: Any, raw_root: Path, image_root: Path | None = N
             return display_path(resolved)
 
     return text
+
+
+def official_geoqa_pk_files_exist(official_dir: Path) -> bool:
+    return all((official_dir / f"{split}.pk").exists() for split in GEOQA_OFFICIAL_SPLITS)
+
+
+def prepare_official_geoqa_pk_dataset(
+    official_dir: Path,
+    processed_dir: Path,
+    outputs_dir: Path,
+    stats_path: Path,
+    preview_path: Path,
+) -> bool:
+    """Prepare official GeoQA3 pickle files when all expected split files exist."""
+
+    if not official_geoqa_pk_files_exist(official_dir):
+        missing = [
+            display_path(official_dir / f"{split}.pk")
+            for split in GEOQA_OFFICIAL_SPLITS
+            if not (official_dir / f"{split}.pk").exists()
+        ]
+        print("Official GeoQA3 pickle files were not all found.")
+        print(f"Missing: {missing}")
+        print("Falling back to generic JSON/JSONL/CSV GeoQA loader.")
+        return False
+
+    print(f"Found official GeoQA3 pickle files under {display_path(official_dir)}.")
+    processed_dir.mkdir(parents=True, exist_ok=True)
+    outputs_dir.mkdir(parents=True, exist_ok=True)
+
+    all_examples: list[UnifiedExample] = []
+    for split in GEOQA_OFFICIAL_SPLITS:
+        split_path = official_dir / f"{split}.pk"
+        records = load_pickle_records(split_path)
+        examples = convert_official_geoqa_records(
+            records=records,
+            split=split,
+            source_path=split_path,
+            image_dir=processed_dir / "geoqa_images" / split,
+        )
+        output_path = processed_dir / f"geoqa_{split}.jsonl"
+        write_jsonl(output_path, examples)
+        print(f"Wrote {len(examples)} examples to {display_path(output_path)}")
+        all_examples.extend(examples)
+
+    write_stats_csv(all_examples, stats_path)
+    append_preview_markdown(all_examples, preview_path, "geoqa")
+    print(f"Prepared {len(all_examples)} official GeoQA examples.")
+    return True
+
+
+def load_pickle_records(path: Path) -> list[dict[str, Any]]:
+    try:
+        with path.open("rb") as handle:
+            payload = pickle.load(handle)
+    except UnicodeDecodeError:
+        with path.open("rb") as handle:
+            payload = pickle.load(handle, encoding="latin1")
+    except ModuleNotFoundError as exc:
+        if exc.name == "numpy":
+            raise RuntimeError(
+                "Loading official GeoQA .pk files requires numpy because images are stored "
+                "as embedded numpy arrays. Install numpy in the active environment."
+            ) from exc
+        raise
+
+    if not isinstance(payload, list) or not all(isinstance(item, dict) for item in payload):
+        raise ValueError(f"Expected list[dict] in official GeoQA pickle file: {path}")
+    return payload
+
+
+def convert_official_geoqa_records(
+    records: list[dict[str, Any]],
+    split: SplitName,
+    source_path: Path,
+    image_dir: Path,
+) -> list[UnifiedExample]:
+    examples = []
+    for index, record in enumerate(records):
+        raw_id = normalize_text(record.get("id")) or f"{index:06d}"
+        example_id = f"geoqa_{split}_{raw_id}"
+        image_path = save_geoqa_image(
+            image_value=record.get("image"),
+            image_path=image_dir / f"{safe_stem(raw_id)}.png",
+            example_id=example_id,
+        )
+        choices = normalize_choices(record.get("choices"))
+        answer = resolve_geoqa_answer(record, choices)
+
+        example = UnifiedExample(
+            id=example_id,
+            dataset="geoqa",
+            split=split,
+            image_path=image_path,
+            question=normalize_text(record.get("subject")),
+            choices=choices,
+            answer=answer,
+            answer_type="numeric",
+            solution=normalize_optional_text(record.get("answer")),
+            metadata={
+                "source_file": display_path(source_path),
+                "source_index": index,
+                "label": to_jsonable(record.get("label")),
+                "choice_nums": to_jsonable(record.get("choice_nums")),
+                "numbers": to_jsonable(record.get("numbers")),
+                "formal_point": to_jsonable(record.get("formal_point")),
+                "manual_program": to_jsonable(record.get("manual_program")),
+            },
+        )
+        examples.append(example)
+    return examples
+
+
+def save_geoqa_image(image_value: Any, image_path: Path, example_id: str) -> str:
+    if image_value is None:
+        raise ValueError(f"Official GeoQA sample {example_id} is missing embedded image data.")
+
+    image_path.parent.mkdir(parents=True, exist_ok=True)
+    image = image_value if isinstance(image_value, Image.Image) else Image.fromarray(image_value)
+    if image.mode not in {"RGB", "RGBA", "L"}:
+        image = image.convert("RGB")
+    image.save(image_path)
+    if not image_path.exists():
+        raise FileNotFoundError(f"Failed to save GeoQA image for {example_id}: {image_path}")
+    return display_path(image_path)
+
+
+def resolve_geoqa_answer(record: dict[str, Any], choices: list[str] | None) -> str:
+    target_number = record.get("target_number")
+    if target_number is not None:
+        try:
+            if not math.isnan(float(target_number)):
+                return normalize_text(target_number)
+        except (TypeError, ValueError):
+            return normalize_text(target_number)
+
+    label = record.get("label")
+    if choices is not None:
+        try:
+            return choices[int(label)]
+        except (TypeError, ValueError, IndexError):
+            pass
+
+    return normalize_text(record.get("answer"))
 
 
 def prepare_dataset(

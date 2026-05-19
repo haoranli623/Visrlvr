@@ -1,0 +1,4 @@
+dataset,split,count,with_image,with_choices,with_solution,numeric,choice,expression,unknown
+geoqa,dev,745,745,745,745,745,0,0,0
+geoqa,test,754,754,754,754,754,0,0,0
+geoqa,train,3499,3499,3499,3499,3499,0,0,0

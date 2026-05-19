@@ -111,6 +111,38 @@ fields for question, answer, choices, solution, image path, split, and id. If
 multiple fields look equally plausible, the scripts print candidate field names
 and short examples for manual review. They do not download datasets.
 
+For the official GeoQA3 release, the GeoQA preparation script first looks for:
+
+```text
+data/raw/geoqa/GeoQA/GeoQA3/train.pk
+data/raw/geoqa/GeoQA/GeoQA3/dev.pk
+data/raw/geoqa/GeoQA/GeoQA3/test.pk
+```
+
+Each official `.pk` file is expected to contain `list[dict]` records with
+`subject`, `choices`, `label`, `answer`, `target_number`, `id`, and an embedded
+numpy image array in `image`. The loader saves those embedded images as PNGs:
+
+```text
+data/processed/geoqa_images/{split}/{id}.png
+```
+
+GeoQA records are mapped as follows:
+
+- `id`: `geoqa_{split}_{id}`
+- `dataset`: `geoqa`
+- `split`: `train`, `dev`, or `test`
+- `image_path`: saved PNG path
+- `question`: `subject`
+- `choices`: `choices`
+- `answer`: `target_number` as a string when available, otherwise `choices[label]`
+- `answer_type`: `numeric`
+- `solution`: `answer`
+- `metadata`: `label`, `choice_nums`, `numbers`, `formal_point`, and `manual_program`
+
+If the official `.pk` files are not present, the script falls back to the generic
+JSON/JSONL/CSV loader.
+
 Prepare GeoQA:
 
 ```bash
@@ -124,6 +156,9 @@ Expected outputs:
 data/processed/geoqa_train.jsonl
 data/processed/geoqa_dev.jsonl
 data/processed/geoqa_test.jsonl
+data/processed/geoqa_images/train/*.png
+data/processed/geoqa_images/dev/*.png
+data/processed/geoqa_images/test/*.png
 outputs/data_stats_geoqa.csv
 outputs/data_preview.md
 ```
