@@ -402,3 +402,26 @@ outputs/sft_error_summary.json
 outputs/sft_error_examples.md
 outputs/sft_error_examples.jsonl
 ```
+
+## GRPO Smoke Test
+
+Stage 7 adds a small GRPO/RLVR training pipeline initialized from the full SFT
+LoRA adapter. It uses GeoQA train prompts, the existing verifier-based reward,
+and TRL `GRPOTrainer`. This stage is only for a tiny smoke test, not full GRPO.
+
+Run the GRPO smoke test:
+
+```bash
+python scripts/11_train_grpo.py --config configs/grpo_smoke.yaml
+```
+
+Expected outputs:
+
+```text
+outputs/checkpoints/grpo_smoke/
+outputs/checkpoints/grpo_smoke/final_adapter/
+logs/grpo_smoke/
+```
+
+If `GRPOTrainer` fails to import, align the installed `trl` and `transformers`
+versions before running the smoke test.
