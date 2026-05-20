@@ -106,15 +106,20 @@ class QwenVLSFTDataCollator:
 
 def run_sft_training(config_path: Path, root_dir: Path) -> None:
     config = load_yaml(config_path)
-    train_config = config["training"]
-    model_config = config["model"]
+    train_config = dict(config["training"])
+    model_config = dict(config["model"])
+    distributed_info = get_distributed_info()
+    print_distributed_info(distributed_info)
+    if distributed_info["is_distributed"]:
+        model_config["device_map"] = None
+        print("Distributed training detected; forcing model device_map=None.")
+
     lora_config = dict(config["lora"])
     lora_config["use_qlora"] = bool(
         lora_config.get("use_qlora", False) or model_config.get("use_qlora", False)
     )
     data_config = config["data"]
     if train_config.get("deepspeed"):
-        train_config = dict(train_config)
         train_config["deepspeed"] = str(resolve_path(root_dir, Path(train_config["deepspeed"])))
 
     output_dir = resolve_path(root_dir, Path(train_config["output_dir"]))
@@ -155,8 +160,9 @@ def run_sft_training(config_path: Path, root_dir: Path) -> None:
 
         final_dir = output_dir / "final_adapter"
         trainer.save_model(str(final_dir))
-        processor.save_pretrained(str(final_dir))
-        print(f"Saved final LoRA adapter to {final_dir}")
+        if trainer.is_world_process_zero():
+            processor.save_pretrained(str(final_dir))
+            print(f"Saved final LoRA adapter to {final_dir}")
     except Exception as exc:
         if is_cuda_oom(exc):
             print_cuda_oom_help()
@@ -284,6 +290,7 @@ def build_trainer(
     training_args = TrainingArguments(
         **{key: value for key, value in kwargs.items() if key in args_signature}
     )
+    disable_trainer_dataparallel(training_args)
 
     trainer_kwargs = {
         "model": model,
@@ -300,6 +307,14 @@ def build_trainer(
     return Trainer(**trainer_kwargs)
 
 
+def disable_trainer_dataparallel(training_args: Any) -> None:
+    if is_distributed_training():
+        return
+    if getattr(training_args, "n_gpu", 0) > 1 and hasattr(training_args, "_n_gpu"):
+        training_args._n_gpu = 1
+        print("Forcing TrainingArguments n_gpu=1 to avoid torch.nn.DataParallel.")
+
+
 def configure_wandb(train_config: dict[str, Any], report_to: Any) -> None:
     if report_to != "wandb":
         return
@@ -313,6 +328,38 @@ def configure_wandb(train_config: dict[str, Any], report_to: Any) -> None:
 
     print(f"W&B project: {os.environ.get('WANDB_PROJECT', '(wandb default)')}")
     print(f"W&B run name: {os.environ.get('WANDB_NAME', '(wandb default)')}")
+
+
+def get_distributed_info() -> dict[str, Any]:
+    world_size = get_int_env("WORLD_SIZE", 1)
+    local_rank = get_int_env("LOCAL_RANK", None)
+    rank = get_int_env("RANK", 0)
+    return {
+        "world_size": world_size,
+        "local_rank": local_rank,
+        "rank": rank,
+        "is_distributed": world_size > 1 or local_rank is not None,
+    }
+
+
+def print_distributed_info(info: dict[str, Any]) -> None:
+    print(f"WORLD_SIZE: {info['world_size']}")
+    print(f"LOCAL_RANK: {info['local_rank']}")
+    print(f"RANK: {info['rank']}")
+
+
+def is_distributed_training() -> bool:
+    return get_distributed_info()["is_distributed"]
+
+
+def get_int_env(name: str, default: int | None) -> int | None:
+    value = os.environ.get(name)
+    if value in {None, ""}:
+        return default
+    try:
+        return int(value)
+    except ValueError:
+        return default
 
 
 def should_use_bf16(value: Any) -> bool:

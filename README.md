@@ -356,6 +356,12 @@ Run a 200-step pilot before full SFT:
 python scripts/09_train_sft.py --config configs/sft_pilot.yaml
 ```
 
+Run a 2-GPU Accelerate/DeepSpeed distributed pilot:
+
+```bash
+accelerate launch --num_processes 2 scripts/09_train_sft.py --config configs/sft_distributed_pilot.yaml
+```
+
 Expected outputs:
 
 ```text
@@ -365,9 +371,14 @@ logs/sft_smoke/
 outputs/checkpoints/sft_pilot/
 outputs/checkpoints/sft_pilot/final_adapter/
 logs/sft_pilot/
+outputs/checkpoints/sft_distributed_pilot/
+outputs/checkpoints/sft_distributed_pilot/final_adapter/
+logs/sft_distributed_pilot/
 ```
 
 The full config in `configs/sft_full.yaml` is provided for later 2x3090
-training with DeepSpeed ZeRO-2. Do not use it until the smoke run is healthy.
+training with DeepSpeed ZeRO-2. Launch distributed SFT with `accelerate launch`
+rather than plain `python` so Trainer uses one process per GPU instead of
+single-process `torch.nn.DataParallel`.
 When `training.report_to: wandb`, optional `training.wandb_project` and
 `training.run_name` are forwarded to W&B as the project and run name.
