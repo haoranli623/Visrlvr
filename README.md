@@ -350,12 +350,21 @@ cd visrlvr
 python scripts/09_train_sft.py --config configs/sft_smoke.yaml
 ```
 
+Run a 200-step pilot before full SFT:
+
+```bash
+python scripts/09_train_sft.py --config configs/sft_pilot.yaml
+```
+
 Expected outputs:
 
 ```text
 outputs/checkpoints/sft_smoke/
 outputs/checkpoints/sft_smoke/final_adapter/
 logs/sft_smoke/
+outputs/checkpoints/sft_pilot/
+outputs/checkpoints/sft_pilot/final_adapter/
+logs/sft_pilot/
 ```
 
 The full config in `configs/sft_full.yaml` is provided for later 2x3090
