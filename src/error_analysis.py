@@ -64,6 +64,33 @@ def analyze_zero_shot_errors(records: list[dict[str, Any]], max_examples_per_cat
     return summary
 
 
+def analyze_prediction_errors(
+    records: list[dict[str, Any]],
+    max_examples_per_category: int = 8,
+) -> dict[str, Any]:
+    correct_records = [record for record in records if record.get("is_correct")]
+    incorrect_records = [record for record in records if not record.get("is_correct")]
+    category_counts = Counter(categorize_error(record) for record in incorrect_records)
+
+    return {
+        "total": len(records),
+        "correct": len(correct_records),
+        "incorrect": len(incorrect_records),
+        "accuracy": safe_divide(len(correct_records), len(records)),
+        "format_rate": rate_with_answer_tag(records),
+        "parse_rate": safe_divide(
+            sum(record.get("pred_answer") is not None for record in records),
+            len(records),
+        ),
+        "avg_output_chars": average_output_chars(records),
+        "error_category_distribution": dict(sorted(category_counts.items())),
+        "examples_per_category": collect_examples_by_category(
+            incorrect_records,
+            max_examples_per_category=max_examples_per_category,
+        ),
+    }
+
+
 def categorize_error(record: dict[str, Any]) -> str:
     if record.get("inference_error") is not None:
         return "inference_error"

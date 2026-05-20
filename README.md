@@ -382,3 +382,23 @@ rather than plain `python` so Trainer uses one process per GPU instead of
 single-process `torch.nn.DataParallel`.
 When `training.report_to: wandb`, optional `training.wandb_project` and
 `training.run_name` are forwarded to W&B as the project and run name.
+
+## SFT Error Analysis
+
+Stage 6 analyzes the full SFT adapter on GeoQA dev before GRPO/RLVR. It reads
+saved prediction JSONL files only; it does not load a model or inspect test
+errors for tuning.
+
+Run the SFT dev error analysis:
+
+```bash
+python scripts/10_analyze_sft_errors.py
+```
+
+Expected outputs:
+
+```text
+outputs/sft_error_summary.json
+outputs/sft_error_examples.md
+outputs/sft_error_examples.jsonl
+```
