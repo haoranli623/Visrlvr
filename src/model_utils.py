@@ -31,6 +31,7 @@ def get_torch_dtype(dtype_name: str) -> torch.dtype:
 def load_qwen25vl_model_and_processor(
     model_config_path: Path,
     max_pixels: int | None = None,
+    adapter_path: Path | None = None,
 ) -> tuple[Any, Any, dict[str, Any]]:
     """Load Qwen2.5-VL with the memory-safe project defaults."""
 
@@ -60,9 +61,20 @@ def load_qwen25vl_model_and_processor(
         trust_remote_code=True,
         **model_kwargs,
     )
+    if adapter_path is not None:
+        from peft import PeftModel
+
+        if not adapter_path.exists():
+            raise FileNotFoundError(f"Missing PEFT adapter directory: {adapter_path}")
+        model = PeftModel.from_pretrained(
+            model,
+            str(adapter_path),
+            is_trainable=False,
+        )
     model.eval()
 
     config["max_pixels"] = effective_max_pixels
+    config["adapter_path"] = str(adapter_path) if adapter_path is not None else None
     return model, processor, config
 
 

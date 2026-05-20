@@ -39,6 +39,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--num_shards", type=int, default=1)
     parser.add_argument("--shard_id", type=int, default=0)
     parser.add_argument("--output_suffix", type=str, default=None)
+    parser.add_argument("--adapter_path", type=Path, default=None)
     return parser.parse_args(argv)
 
 
@@ -62,16 +63,22 @@ def main(argv: list[str] | None = None) -> int:
     if prompt_version not in {"v1", "v2"}:
         raise ValueError(f"Unsupported prompt_version: {prompt_version}")
     validate_shard_args(args.num_shards, args.shard_id)
+    adapter_path = resolve_path(args.adapter_path) if args.adapter_path else None
+    adapter_tag = build_adapter_tag(adapter_path) if adapter_path else None
+    output_suffix = args.output_suffix or adapter_tag
 
     splits = list(VALID_SPLITS) if args.split == "all" else [args.split]
     print("Loading Qwen2.5-VL zero-shot model...")
     model, processor, model_config = load_qwen25vl_model_and_processor(
         model_config_path=model_config_path,
         max_pixels=max_pixels,
+        adapter_path=adapter_path,
     )
+    adapter_message = f", adapter={display_path(adapter_path)}" if adapter_path else ""
     print(
         f"Loaded {model_config['model_name']} with max_pixels={model_config['max_pixels']}, "
-        f"temperature={temperature}, max_new_tokens={max_new_tokens}, prompt_version={prompt_version}."
+        f"temperature={temperature}, max_new_tokens={max_new_tokens}, "
+        f"prompt_version={prompt_version}{adapter_message}."
     )
 
     all_metrics = {}
@@ -88,18 +95,22 @@ def main(argv: list[str] | None = None) -> int:
             prompt_version=prompt_version,
             num_shards=args.num_shards,
             shard_id=args.shard_id,
-            output_suffix=args.output_suffix,
+            output_suffix=output_suffix,
+            adapter_path=adapter_path,
         )
         all_metrics[split] = split_metrics
 
     metrics = {
         "model_name": model_config["model_name"],
+        "adapter_path": display_path(adapter_path) if adapter_path else None,
+        "adapter_tag": adapter_tag,
         "prompt_version": prompt_version,
         "max_pixels": model_config["max_pixels"],
         "temperature": temperature,
         "max_new_tokens": max_new_tokens,
         "num_shards": args.num_shards,
         "shard_id": args.shard_id,
+        "output_suffix": output_suffix,
         "splits": all_metrics,
         "overall": aggregate_metrics(all_metrics),
     }
@@ -107,7 +118,7 @@ def main(argv: list[str] | None = None) -> int:
         prompt_version=prompt_version,
         num_shards=args.num_shards,
         shard_id=args.shard_id,
-        output_suffix=args.output_suffix,
+        output_suffix=output_suffix,
     )
     with metrics_path.open("w", encoding="utf-8") as handle:
         json.dump(metrics, handle, indent=2, ensure_ascii=False)
@@ -130,6 +141,7 @@ def evaluate_geoqa_split(
     num_shards: int,
     shard_id: int,
     output_suffix: str | None,
+    adapter_path: Path | None,
 ) -> dict[str, Any]:
     split_path = resolve_path(Path(config["data"][split]))
     all_records = read_jsonl(split_path)
@@ -157,6 +169,7 @@ def evaluate_geoqa_split(
         "total": len(indexed_records),
         "num_shards": num_shards,
         "shard_id": shard_id,
+        "adapter_path": display_path(adapter_path) if adapter_path else None,
         "correct": 0,
         "parsed": 0,
         "formatted": 0,
@@ -175,6 +188,7 @@ def evaluate_geoqa_split(
                 temperature=temperature,
                 max_new_tokens=max_new_tokens,
                 prompt_version=prompt_version,
+                adapter_path=adapter_path,
             )
             update_stats(stats, result)
             handle.write(json.dumps(result, ensure_ascii=False) + "\n")
@@ -199,6 +213,7 @@ def evaluate_one_record(
     temperature: float,
     max_new_tokens: int,
     prompt_version: str,
+    adapter_path: Path | None,
 ) -> dict[str, Any]:
     prompt = build_geoqa_zero_shot_prompt(
         record["question"],
@@ -240,6 +255,7 @@ def evaluate_one_record(
         "choices": record.get("choices"),
         "gold_answer": record["answer"],
         "prompt_version": prompt_version,
+        "adapter_path": display_path(adapter_path) if adapter_path else None,
         "prompt": prompt,
         "prediction": prediction,
         "pred_answer": verifier_result["pred_answer"],
@@ -268,6 +284,7 @@ def finalize_stats(stats: dict[str, Any], elapsed_seconds: float) -> dict[str, A
         "original_total_samples": stats["original_total_samples"],
         "num_shards": stats["num_shards"],
         "shard_id": stats["shard_id"],
+        "adapter_path": stats["adapter_path"],
         "total_samples": total,
         "accuracy": stats["correct"] / total if total else 0.0,
         "parse_rate": stats["parsed"] / total if total else 0.0,
@@ -333,6 +350,15 @@ def display_path(path: Path) -> str:
         return str(path.relative_to(ROOT_DIR))
     except ValueError:
         return str(path)
+
+
+def build_adapter_tag(adapter_path: Path) -> str:
+    if adapter_path.name == "final_adapter" and adapter_path.parent.name:
+        raw_tag = adapter_path.parent.name
+    else:
+        raw_tag = adapter_path.name
+    tag = re.sub(r"[^A-Za-z0-9]+", "_", raw_tag).strip("_").lower()
+    return tag or "adapter"
 
 
 def validate_shard_args(num_shards: int, shard_id: int) -> None:

@@ -279,6 +279,12 @@ Optional generation controls:
 python scripts/05_eval_zero_shot_geoqa.py --split test --temperature 0.0 --max_new_tokens 512
 ```
 
+Evaluate a PEFT LoRA adapter, such as the Stage 5 smoke SFT adapter:
+
+```bash
+python scripts/05_eval_zero_shot_geoqa.py --split dev --max_samples 20 --adapter_path outputs/checkpoints/sft_smoke/final_adapter
+```
+
 Expected outputs:
 
 ```text
@@ -288,12 +294,15 @@ outputs/zero_shot_geoqa_metrics_{prompt_version}.json
 outputs/zero_shot_geoqa_dev_predictions_{prompt_version}_shard0of2.jsonl
 outputs/zero_shot_geoqa_dev_predictions_{prompt_version}_merged.jsonl
 outputs/zero_shot_geoqa_metrics_{prompt_version}_merged.json
+outputs/zero_shot_geoqa_dev_predictions_{prompt_version}_sft_smoke.jsonl
+outputs/zero_shot_geoqa_metrics_{prompt_version}_sft_smoke.json
 ```
 
 Metrics include accuracy, parse rate, answer-tag format rate, average output
-length, total samples, and failed inference count. If CUDA runs out of memory,
-reduce `max_pixels` in `configs/eval_zero_shot_geoqa.yaml`, lower
-`--max_new_tokens`, or run a smaller `--max_samples` smoke test first.
+length, total samples, failed inference count, and `adapter_path` when an
+adapter is provided. If CUDA runs out of memory, reduce `max_pixels` in
+`configs/eval_zero_shot_geoqa.yaml`, lower `--max_new_tokens`, or run a smaller
+`--max_samples` smoke test first.
 
 ## SFT Data Construction
 
