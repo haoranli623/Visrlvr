@@ -294,3 +294,35 @@ Metrics include accuracy, parse rate, answer-tag format rate, average output
 length, total samples, and failed inference count. If CUDA runs out of memory,
 reduce `max_pixels` in `configs/eval_zero_shot_geoqa.yaml`, lower
 `--max_new_tokens`, or run a smaller `--max_samples` smoke test first.
+
+## SFT Data Construction
+
+Stage 4 builds Qwen2.5-VL supervised fine-tuning data from processed GeoQA
+`train` and `dev` JSONL files. This stage only constructs data; it does not load
+a model or start training.
+
+Build the full SFT dataset:
+
+```bash
+cd visrlvr
+python scripts/08_build_sft_data.py
+```
+
+Optional smoke build:
+
+```bash
+python scripts/08_build_sft_data.py --max_train_samples 20 --max_dev_samples 10
+```
+
+Expected outputs:
+
+```text
+data/processed/sft_geoqa_train.jsonl
+data/processed/sft_geoqa_dev.jsonl
+outputs/sft_data_stats.json
+outputs/sft_data_preview.md
+```
+
+Each SFT sample uses Qwen-style messages with an image and Chinese text prompt
+from the user, then an assistant response that preserves useful GeoQA reasoning
+and ends with a strict numeric answer tag such as `<answer>40</answer>`.

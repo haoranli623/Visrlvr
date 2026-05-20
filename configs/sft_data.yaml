@@ -1,0 +1,6 @@
+inputs:
+  train: data/processed/geoqa_train.jsonl
+  dev: data/processed/geoqa_dev.jsonl
+
+output_dir: data/processed
+outputs_dir: outputs
