@@ -22,7 +22,7 @@ training:
   max_prompt_length: 1024
   max_completion_length: 256
   learning_rate: 5.0e-7
-  temperature: 0.8
+  temperature: 1.0
   gradient_checkpointing: true
   save_strategy: steps
   save_steps: 25
