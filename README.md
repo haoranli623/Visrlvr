@@ -5,10 +5,10 @@ Qwen2.5-VL-3B, GRPO, and rule-based verifiable rewards on GeoQA geometry
 questions, with downstream transfer evaluation on an out-of-distribution
 MathVista subset.
 
-This repository is currently at **Stage 3**: repository scaffold, environment
+This repository is currently at **Stage 5**: repository scaffold, environment
 smoke test, data preparation infrastructure, rule-based verifier/reward
-functions, and zero-shot GeoQA evaluation. It does not launch training or run
-reinforcement learning.
+functions, zero-shot GeoQA evaluation, SFT data construction, and SFT training
+smoke-test infrastructure. It does not run GRPO or reinforcement learning.
 
 ## Setup
 
@@ -326,3 +326,28 @@ outputs/sft_data_preview.md
 Each SFT sample uses Qwen-style messages with an image and Chinese text prompt
 from the user, then an assistant response that preserves useful GeoQA reasoning
 and ends with a strict numeric answer tag such as `<answer>40</answer>`.
+
+## SFT Training Smoke Test
+
+Stage 5 adds a Qwen2.5-VL-3B LoRA/QLoRA SFT training pipeline. The smoke config
+uses 32 train samples, 16 eval samples, LoRA rank 32, batch size 1, gradient
+accumulation 2, and 10 max steps. It is intended to validate the training
+pipeline, not final model quality.
+
+Run the SFT smoke test:
+
+```bash
+cd visrlvr
+python scripts/09_train_sft.py --config configs/sft_smoke.yaml
+```
+
+Expected outputs:
+
+```text
+outputs/checkpoints/sft_smoke/
+outputs/checkpoints/sft_smoke/final_adapter/
+logs/sft_smoke/
+```
+
+The full config in `configs/sft_full.yaml` is provided for later 2x3090
+training with DeepSpeed ZeRO-2. Do not use it until the smoke run is healthy.
