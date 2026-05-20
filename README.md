@@ -369,3 +369,5 @@ logs/sft_pilot/
 
 The full config in `configs/sft_full.yaml` is provided for later 2x3090
 training with DeepSpeed ZeRO-2. Do not use it until the smoke run is healthy.
+When `training.report_to: wandb`, optional `training.wandb_project` and
+`training.run_name` are forwarded to W&B as the project and run name.

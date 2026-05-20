@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -242,6 +243,7 @@ def build_trainer(
 
     report_to = train_config.get("report_to", "none")
     report_to_value = [] if report_to in {"none", None} else [report_to]
+    configure_wandb(train_config, report_to)
     deepspeed_path = train_config.get("deepspeed")
 
     kwargs = {
@@ -266,6 +268,8 @@ def build_trainer(
         "fp16": should_use_fp16(train_config.get("fp16", False)),
         "dataloader_num_workers": int(train_config.get("dataloader_num_workers", 0)),
     }
+    if train_config.get("run_name"):
+        kwargs["run_name"] = str(train_config["run_name"])
     if deepspeed_path:
         kwargs["deepspeed"] = deepspeed_path
 
@@ -294,6 +298,21 @@ def build_trainer(
     elif "tokenizer" in trainer_signature:
         trainer_kwargs["tokenizer"] = processor.tokenizer
     return Trainer(**trainer_kwargs)
+
+
+def configure_wandb(train_config: dict[str, Any], report_to: Any) -> None:
+    if report_to != "wandb":
+        return
+
+    wandb_project = train_config.get("wandb_project")
+    run_name = train_config.get("run_name")
+    if wandb_project:
+        os.environ["WANDB_PROJECT"] = str(wandb_project)
+    if run_name:
+        os.environ["WANDB_NAME"] = str(run_name)
+
+    print(f"W&B project: {os.environ.get('WANDB_PROJECT', '(wandb default)')}")
+    print(f"W&B run name: {os.environ.get('WANDB_NAME', '(wandb default)')}")
 
 
 def should_use_bf16(value: Any) -> bool:
