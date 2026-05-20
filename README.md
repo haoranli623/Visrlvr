@@ -415,12 +415,21 @@ Run the GRPO smoke test:
 python scripts/11_train_grpo.py --config configs/grpo_smoke.yaml
 ```
 
+Run the single-GPU GRPO pilot with group size 8:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 python scripts/11_train_grpo.py --config configs/grpo_pilot_g8.yaml
+```
+
 Expected outputs:
 
 ```text
 outputs/checkpoints/grpo_smoke/
 outputs/checkpoints/grpo_smoke/final_adapter/
 logs/grpo_smoke/
+outputs/checkpoints/grpo_pilot_g8/
+outputs/checkpoints/grpo_pilot_g8/final_adapter/
+logs/grpo_pilot_g8/
 ```
 
 If `GRPOTrainer` fails to import, align the installed `trl` and `transformers`
