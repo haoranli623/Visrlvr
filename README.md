@@ -434,3 +434,25 @@ logs/grpo_pilot_g8/
 
 If `GRPOTrainer` fails to import, align the installed `trl` and `transformers`
 versions before running the smoke test.
+
+## GRPO Hard Subset Mining
+
+Stage 8 mines a train-only hard subset for GRPO/RLVR. It samples rollouts from
+the SFT full adapter on `data/processed/geoqa_train.jsonl`, computes group
+reward statistics with the verifier-based reward, and keeps samples with
+within-group reward variance. It does not use dev/test errors and does not
+train.
+
+Run the 200-sample smoke mining job:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 python scripts/12_mine_grpo_hard_subset.py --config configs/grpo_hard_mining.yaml
+```
+
+Expected outputs:
+
+```text
+outputs/grpo_hard_mining_train_rollouts.jsonl
+data/processed/grpo_geoqa_train_hard.jsonl
+outputs/grpo_hard_mining_summary.json
+```
