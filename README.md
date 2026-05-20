@@ -245,14 +245,32 @@ Smoke test on five dev samples:
 
 ```bash
 cd visrlvr
-python scripts/05_eval_zero_shot_geoqa.py --split dev --max_samples 5
+python scripts/05_eval_zero_shot_geoqa.py --split dev --max_samples 5 --prompt_version v1
+```
+
+Prompt v2 keeps the same geometry task prompt but is stricter about output
+format: the final answer must be numeric, must not be just `A/B/C/D`, and the
+last line must use `<answer>数值</answer>`. Dev smoke test:
+
+```bash
+cd visrlvr
+python scripts/05_eval_zero_shot_geoqa.py --split dev --max_samples 20 --prompt_version v2
 ```
 
 Full dev/test zero-shot evaluation:
 
 ```bash
 cd visrlvr
-python scripts/05_eval_zero_shot_geoqa.py --split all
+python scripts/05_eval_zero_shot_geoqa.py --split all --prompt_version v1
+```
+
+Two-GPU sharded dev evaluation:
+
+```bash
+cd visrlvr
+CUDA_VISIBLE_DEVICES=0 python scripts/05_eval_zero_shot_geoqa.py --split dev --prompt_version v2 --num_shards 2 --shard_id 0
+CUDA_VISIBLE_DEVICES=1 python scripts/05_eval_zero_shot_geoqa.py --split dev --prompt_version v2 --num_shards 2 --shard_id 1
+python scripts/07_merge_zero_shot_shards.py --split dev --prompt_version v2 --num_shards 2
 ```
 
 Optional generation controls:
@@ -264,9 +282,12 @@ python scripts/05_eval_zero_shot_geoqa.py --split test --temperature 0.0 --max_n
 Expected outputs:
 
 ```text
-outputs/zero_shot_geoqa_dev_predictions.jsonl
-outputs/zero_shot_geoqa_test_predictions.jsonl
-outputs/zero_shot_geoqa_metrics.json
+outputs/zero_shot_geoqa_dev_predictions_{prompt_version}.jsonl
+outputs/zero_shot_geoqa_test_predictions_{prompt_version}.jsonl
+outputs/zero_shot_geoqa_metrics_{prompt_version}.json
+outputs/zero_shot_geoqa_dev_predictions_{prompt_version}_shard0of2.jsonl
+outputs/zero_shot_geoqa_dev_predictions_{prompt_version}_merged.jsonl
+outputs/zero_shot_geoqa_metrics_{prompt_version}_merged.json
 ```
 
 Metrics include accuracy, parse rate, answer-tag format rate, average output

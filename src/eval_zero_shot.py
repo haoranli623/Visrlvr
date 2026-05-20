@@ -35,6 +35,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--temperature", type=float, default=None)
     parser.add_argument("--max_new_tokens", type=int, default=None)
     parser.add_argument("--output_dir", type=Path, default=None)
+    parser.add_argument("--prompt_version", choices=["v1", "v2"], default=None)
+    parser.add_argument("--num_shards", type=int, default=1)
+    parser.add_argument("--shard_id", type=int, default=0)
+    parser.add_argument("--output_suffix", type=str, default=None)
     return parser.parse_args(argv)
 
 
@@ -54,6 +58,10 @@ def main(argv: list[str] | None = None) -> int:
     if max_new_tokens is None:
         max_new_tokens = int(generation_config.get("max_new_tokens", 512))
     max_pixels = int(config.get("max_pixels", load_yaml(model_config_path).get("max_pixels", 401408)))
+    prompt_version = args.prompt_version or config.get("prompt_version", "v1")
+    if prompt_version not in {"v1", "v2"}:
+        raise ValueError(f"Unsupported prompt_version: {prompt_version}")
+    validate_shard_args(args.num_shards, args.shard_id)
 
     splits = list(VALID_SPLITS) if args.split == "all" else [args.split]
     print("Loading Qwen2.5-VL zero-shot model...")
@@ -63,7 +71,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     print(
         f"Loaded {model_config['model_name']} with max_pixels={model_config['max_pixels']}, "
-        f"temperature={temperature}, max_new_tokens={max_new_tokens}."
+        f"temperature={temperature}, max_new_tokens={max_new_tokens}, prompt_version={prompt_version}."
     )
 
     all_metrics = {}
@@ -77,18 +85,30 @@ def main(argv: list[str] | None = None) -> int:
             max_samples=args.max_samples,
             temperature=temperature,
             max_new_tokens=max_new_tokens,
+            prompt_version=prompt_version,
+            num_shards=args.num_shards,
+            shard_id=args.shard_id,
+            output_suffix=args.output_suffix,
         )
         all_metrics[split] = split_metrics
 
     metrics = {
         "model_name": model_config["model_name"],
+        "prompt_version": prompt_version,
         "max_pixels": model_config["max_pixels"],
         "temperature": temperature,
         "max_new_tokens": max_new_tokens,
+        "num_shards": args.num_shards,
+        "shard_id": args.shard_id,
         "splits": all_metrics,
         "overall": aggregate_metrics(all_metrics),
     }
-    metrics_path = output_dir / "zero_shot_geoqa_metrics.json"
+    metrics_path = output_dir / build_metrics_filename(
+        prompt_version=prompt_version,
+        num_shards=args.num_shards,
+        shard_id=args.shard_id,
+        output_suffix=args.output_suffix,
+    )
     with metrics_path.open("w", encoding="utf-8") as handle:
         json.dump(metrics, handle, indent=2, ensure_ascii=False)
         handle.write("\n")
@@ -106,16 +126,37 @@ def evaluate_geoqa_split(
     max_samples: int | None,
     temperature: float,
     max_new_tokens: int,
+    prompt_version: str,
+    num_shards: int,
+    shard_id: int,
+    output_suffix: str | None,
 ) -> dict[str, Any]:
     split_path = resolve_path(Path(config["data"][split]))
-    records = read_jsonl(split_path)
+    all_records = read_jsonl(split_path)
+    indexed_records = list(enumerate(all_records))
+    if num_shards > 1:
+        indexed_records = [
+            (original_index, record)
+            for original_index, record in indexed_records
+            if original_index % num_shards == shard_id
+        ]
     if max_samples is not None:
-        records = records[:max_samples]
+        indexed_records = indexed_records[:max_samples]
 
-    output_path = output_dir / f"zero_shot_geoqa_{split}_predictions.jsonl"
+    output_path = output_dir / build_predictions_filename(
+        split=split,
+        prompt_version=prompt_version,
+        num_shards=num_shards,
+        shard_id=shard_id,
+        output_suffix=output_suffix,
+    )
     stats = {
         "split": split,
-        "total": len(records),
+        "original_split": split,
+        "original_total_samples": len(all_records),
+        "total": len(indexed_records),
+        "num_shards": num_shards,
+        "shard_id": shard_id,
         "correct": 0,
         "parsed": 0,
         "formatted": 0,
@@ -125,20 +166,25 @@ def evaluate_geoqa_split(
 
     started_at = time.time()
     with output_path.open("w", encoding="utf-8") as handle:
-        for index, record in enumerate(records, start=1):
+        for index, (original_index, record) in enumerate(indexed_records, start=1):
             result = evaluate_one_record(
                 record=record,
+                original_index=original_index,
                 model=model,
                 processor=processor,
                 temperature=temperature,
                 max_new_tokens=max_new_tokens,
+                prompt_version=prompt_version,
             )
             update_stats(stats, result)
             handle.write(json.dumps(result, ensure_ascii=False) + "\n")
 
-            if index == 1 or index % 25 == 0 or index == len(records):
+            if index == 1 or index % 25 == 0 or index == len(indexed_records):
                 accuracy = stats["correct"] / index if index else 0.0
-                print(f"[{split}] {index}/{len(records)} accuracy={accuracy:.4f}")
+                print(
+                    f"[{split} shard {shard_id}/{num_shards}] "
+                    f"{index}/{len(indexed_records)} accuracy={accuracy:.4f}"
+                )
 
     metrics = finalize_stats(stats, elapsed_seconds=time.time() - started_at)
     print(f"Wrote {split} predictions to {display_path(output_path)}")
@@ -147,12 +193,18 @@ def evaluate_geoqa_split(
 
 def evaluate_one_record(
     record: dict[str, Any],
+    original_index: int,
     model: Any,
     processor: Any,
     temperature: float,
     max_new_tokens: int,
+    prompt_version: str,
 ) -> dict[str, Any]:
-    prompt = build_geoqa_zero_shot_prompt(record["question"], record.get("choices"))
+    prompt = build_geoqa_zero_shot_prompt(
+        record["question"],
+        record.get("choices"),
+        prompt_version=prompt_version,
+    )
     prediction = ""
     inference_error = None
 
@@ -182,10 +234,12 @@ def evaluate_one_record(
     return {
         "id": record["id"],
         "split": record["split"],
+        "original_index": original_index,
         "image_path": record["image_path"],
         "question": record["question"],
         "choices": record.get("choices"),
         "gold_answer": record["answer"],
+        "prompt_version": prompt_version,
         "prompt": prompt,
         "prediction": prediction,
         "pred_answer": verifier_result["pred_answer"],
@@ -210,6 +264,10 @@ def finalize_stats(stats: dict[str, Any], elapsed_seconds: float) -> dict[str, A
     total = stats["total"]
     return {
         "split": stats["split"],
+        "original_split": stats["original_split"],
+        "original_total_samples": stats["original_total_samples"],
+        "num_shards": stats["num_shards"],
+        "shard_id": stats["shard_id"],
         "total_samples": total,
         "accuracy": stats["correct"] / total if total else 0.0,
         "parse_rate": stats["parsed"] / total if total else 0.0,
@@ -275,6 +333,58 @@ def display_path(path: Path) -> str:
         return str(path.relative_to(ROOT_DIR))
     except ValueError:
         return str(path)
+
+
+def validate_shard_args(num_shards: int, shard_id: int) -> None:
+    if num_shards < 1:
+        raise ValueError("--num_shards must be >= 1")
+    if shard_id < 0 or shard_id >= num_shards:
+        raise ValueError("--shard_id must satisfy 0 <= shard_id < num_shards")
+
+
+def build_predictions_filename(
+    split: str,
+    prompt_version: str,
+    num_shards: int = 1,
+    shard_id: int = 0,
+    output_suffix: str | None = None,
+) -> str:
+    suffix = build_output_suffix(
+        prompt_version=prompt_version,
+        num_shards=num_shards,
+        shard_id=shard_id,
+        output_suffix=output_suffix,
+    )
+    return f"zero_shot_geoqa_{split}_predictions_{suffix}.jsonl"
+
+
+def build_metrics_filename(
+    prompt_version: str,
+    num_shards: int = 1,
+    shard_id: int = 0,
+    output_suffix: str | None = None,
+) -> str:
+    suffix = build_output_suffix(
+        prompt_version=prompt_version,
+        num_shards=num_shards,
+        shard_id=shard_id,
+        output_suffix=output_suffix,
+    )
+    return f"zero_shot_geoqa_metrics_{suffix}.json"
+
+
+def build_output_suffix(
+    prompt_version: str,
+    num_shards: int,
+    shard_id: int,
+    output_suffix: str | None,
+) -> str:
+    parts = [prompt_version]
+    if output_suffix:
+        parts.append(output_suffix)
+    if num_shards > 1:
+        parts.append(f"shard{shard_id}of{num_shards}")
+    return "_".join(parts)
 
 
 def print_cuda_oom_help(example_id: str) -> None:

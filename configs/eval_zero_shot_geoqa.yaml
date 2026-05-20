@@ -1,6 +1,7 @@
 model_config: configs/model_qwen25vl_3b.yaml
 output_dir: outputs
 max_pixels: 401408
+prompt_version: v1
 
 data:
   dev: data/processed/geoqa_dev.jsonl
