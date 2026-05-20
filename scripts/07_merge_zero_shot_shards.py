@@ -21,6 +21,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--split", choices=["dev", "test"], required=True)
     parser.add_argument("--prompt_version", choices=["v1", "v2"], required=True)
     parser.add_argument("--num_shards", type=int, required=True)
+    parser.add_argument("--adapter_tag", type=str, default=None)
     parser.add_argument("--output_dir", type=Path, default=ROOT_DIR / "outputs")
     return parser.parse_args()
 
@@ -38,6 +39,7 @@ def main() -> int:
             prompt_version=args.prompt_version,
             num_shards=args.num_shards,
             shard_id=shard_id,
+            output_suffix=args.adapter_tag,
         )
         shard_records = read_jsonl(shard_path)
         for record in shard_records:
@@ -48,10 +50,11 @@ def main() -> int:
     check_duplicate_ids(records)
     records = sort_records(records)
 
-    predictions_path = (
-        output_dir / f"zero_shot_geoqa_{args.split}_predictions_{args.prompt_version}_merged.jsonl"
+    merged_suffix = build_merged_suffix(args.prompt_version, args.adapter_tag)
+    predictions_path = output_dir / (
+        f"zero_shot_geoqa_{args.split}_predictions_{merged_suffix}.jsonl"
     )
-    metrics_path = output_dir / f"zero_shot_geoqa_metrics_{args.prompt_version}_merged.json"
+    metrics_path = output_dir / f"zero_shot_geoqa_metrics_{merged_suffix}.json"
 
     write_jsonl(predictions_path, records)
     metrics = build_merged_metrics(
@@ -59,6 +62,7 @@ def main() -> int:
         split=args.split,
         prompt_version=args.prompt_version,
         num_shards=args.num_shards,
+        adapter_tag=args.adapter_tag,
     )
     with metrics_path.open("w", encoding="utf-8") as handle:
         json.dump(metrics, handle, indent=2, ensure_ascii=False)
@@ -115,6 +119,7 @@ def build_merged_metrics(
     split: str,
     prompt_version: str,
     num_shards: int,
+    adapter_tag: str | None,
 ) -> dict[str, Any]:
     total = len(records)
     correct = sum(bool(record.get("is_correct")) for record in records)
@@ -127,6 +132,7 @@ def build_merged_metrics(
         "split": split,
         "original_split": split,
         "num_shards": num_shards,
+        "adapter_tag": adapter_tag,
         "merged": True,
         "total_samples": total,
         "accuracy": safe_divide(correct, total),
@@ -138,6 +144,7 @@ def build_merged_metrics(
     return {
         "prompt_version": prompt_version,
         "num_shards": num_shards,
+        "adapter_tag": adapter_tag,
         "merged": True,
         "splits": {split: split_metrics},
         "overall": {
@@ -153,6 +160,14 @@ def build_merged_metrics(
 
 def safe_divide(numerator: float, denominator: float) -> float:
     return numerator / denominator if denominator else 0.0
+
+
+def build_merged_suffix(prompt_version: str, adapter_tag: str | None) -> str:
+    parts = [prompt_version]
+    if adapter_tag:
+        parts.append(adapter_tag)
+    parts.append("merged")
+    return "_".join(parts)
 
 
 def resolve_path(path: Path) -> Path:
