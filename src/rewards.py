@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import re
+from typing import Any
 
-from src.verifier import verify_answer
+from src.verifier import extract_final_answer, verify_answer
+from src.verifier import _to_float as verifier_to_float
 
 
 ANSWER_TAG_RE = re.compile(r"<answer>\s*.+?\s*</answer>", re.IGNORECASE | re.DOTALL)
@@ -56,6 +58,55 @@ def total_reward(completions: list[str], gold_answers: list[str]) -> list[float]
             correctness, formatting, length, strict=True
         )
     ]
+
+
+def numeric_closeness_reward(pred_answer: Any, gold_answer: Any) -> float:
+    """Give a small partial reward for incorrect numeric near-misses."""
+
+    if pred_answer is None or gold_answer is None:
+        return 0.0
+    if verify_answer(str(pred_answer), str(gold_answer))["is_correct"]:
+        return 0.0
+
+    pred_value = verifier_to_float(str(pred_answer))
+    gold_value = verifier_to_float(str(gold_answer))
+    if pred_value is None or gold_value is None:
+        return 0.0
+
+    abs_error = abs(pred_value - gold_value)
+    scale = max(abs(gold_value), 1.0)
+    rel_error = abs_error / scale
+    normalized_error = min(abs_error / 10.0, rel_error)
+    score = 0.2 * max(0.0, 1.0 - normalized_error / 0.25)
+    return min(0.2, max(0.0, score))
+
+
+def total_reward_v2(completion: str, gold_answer: str) -> dict[str, Any]:
+    """Return structured v2 reward fields for offline RLVR reward analysis."""
+
+    verifier_result = verify_answer(completion, gold_answer)
+    pred_answer = verifier_result["pred_answer"]
+    if pred_answer is None:
+        pred_answer = extract_final_answer(str(completion))
+
+    correctness = 1.0 if verifier_result["is_correct"] else 0.0
+    formatting = format_reward([completion])[0]
+    closeness = 0.0
+    if not verifier_result["is_correct"]:
+        closeness = numeric_closeness_reward(pred_answer, gold_answer)
+    length = length_penalty([completion])[0]
+    total = correctness + formatting + closeness + length
+    return {
+        "reward": total,
+        "correctness_reward": correctness,
+        "format_reward": formatting,
+        "numeric_closeness_reward": closeness,
+        "length_penalty": length,
+        "pred_answer": pred_answer,
+        "is_correct": verifier_result["is_correct"],
+        "match_type": verifier_result["match_type"],
+        "verifier_error": verifier_result["error"],
+    }
 
 
 def _validate_parallel_inputs(completions: list[str], gold_answers: list[str]) -> None:

@@ -427,6 +427,12 @@ Run the single-GPU GRPO pilot on the train-only hard subset:
 CUDA_VISIBLE_DEVICES=0 python scripts/11_train_grpo.py --config configs/grpo_hard_pilot.yaml
 ```
 
+Run the single-GPU GRPO pilot on the expanded train-only hard subset:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 python scripts/11_train_grpo.py --config configs/grpo_hard_1000_pilot.yaml
+```
+
 Expected outputs:
 
 ```text
@@ -439,6 +445,9 @@ logs/grpo_pilot_g8/
 outputs/checkpoints/grpo_hard_pilot/
 outputs/checkpoints/grpo_hard_pilot/final_adapter/
 logs/grpo_hard_pilot/
+outputs/checkpoints/grpo_hard_1000_pilot/
+outputs/checkpoints/grpo_hard_1000_pilot/final_adapter/
+logs/grpo_hard_1000_pilot/
 ```
 
 If `GRPOTrainer` fails to import, align the installed `trl` and `transformers`
@@ -487,4 +496,23 @@ outputs/grpo_hard_mining_train1000_summary_shard0of2.json
 outputs/grpo_hard_mining_train1000_rollouts_merged.jsonl
 data/processed/grpo_geoqa_train_hard_1000_merged.jsonl
 outputs/grpo_hard_mining_train1000_summary_merged.json
+```
+
+## Reward V2 Offline Analysis
+
+Stage 13 analyzes a candidate reward v2 on existing train-only hard-mining
+rollouts. It does not change GRPO training defaults, train a model, or inspect
+test errors.
+
+Run the offline reward analysis:
+
+```bash
+python scripts/13_analyze_reward_v2.py
+```
+
+Expected outputs:
+
+```text
+outputs/reward_v2_analysis_summary.json
+outputs/reward_v2_analysis_examples.md
 ```
