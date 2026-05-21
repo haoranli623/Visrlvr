@@ -19,16 +19,30 @@ from src.train_sft import get_distributed_info, get_torch_dtype, print_distribut
 from src.verifier import verify_answer
 
 
-def run_hard_subset_mining(config_path: Path, root_dir: Path) -> None:
+def run_hard_subset_mining(
+    config_path: Path,
+    root_dir: Path,
+    num_shards: int | None = None,
+    shard_id: int | None = None,
+    output_suffix: str | None = None,
+) -> None:
     config = load_yaml(config_path)
+    if num_shards is not None:
+        config["num_shards"] = num_shards
+    if shard_id is not None:
+        config["shard_id"] = shard_id
+    if output_suffix is not None:
+        config["output_suffix"] = output_suffix
+
     split = config.get("split", "train")
     if split != "train":
         raise ValueError("Hard subset mining must use split: train. Do not mine from dev/test.")
+    validate_shard_args(int(config.get("num_shards", 1)), int(config.get("shard_id", 0)))
 
     input_path = resolve_path(root_dir, Path(config.get("input_path", "data/processed/geoqa_train.jsonl")))
-    output_rollouts = resolve_path(root_dir, Path(config["output_rollouts"]))
-    output_subset = resolve_path(root_dir, Path(config["output_subset"]))
-    output_summary = resolve_path(root_dir, Path(config["output_summary"]))
+    output_rollouts = build_output_path(root_dir, Path(config["output_rollouts"]), config)
+    output_subset = build_output_path(root_dir, Path(config["output_subset"]), config)
+    output_summary = build_output_path(root_dir, Path(config["output_summary"]), config)
     for path in [output_rollouts, output_subset, output_summary]:
         path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -36,6 +50,16 @@ def run_hard_subset_mining(config_path: Path, root_dir: Path) -> None:
     max_samples = config.get("max_samples")
     if max_samples is not None:
         records = records[: int(max_samples)]
+    indexed_records = list(enumerate(records))
+    original_total_samples = len(indexed_records)
+    num_shards_value = int(config.get("num_shards", 1))
+    shard_id_value = int(config.get("shard_id", 0))
+    if num_shards_value > 1:
+        indexed_records = [
+            (original_index, record)
+            for original_index, record in indexed_records
+            if original_index % num_shards_value == shard_id_value
+        ]
 
     distributed_info = get_distributed_info()
     print_distributed_info(distributed_info)
@@ -45,16 +69,20 @@ def run_hard_subset_mining(config_path: Path, root_dir: Path) -> None:
     print(f"Loading SFT adapter for train-only hard mining from {config['adapter_path']}...")
     model, processor = load_model_and_processor(config, root_dir=root_dir)
     print(f"Loaded {config['model_name']} with adapter {config['adapter_path']}.")
-    print(f"Mining {len(records)} train samples with num_generations={config['num_generations']}.")
+    print(
+        f"Mining {len(indexed_records)} train samples with num_generations={config['num_generations']} "
+        f"(shard {shard_id_value}/{num_shards_value}, original_total={original_total_samples})."
+    )
 
     kept_records = []
     rollout_summaries = []
     started_at = time.time()
     try:
         with output_rollouts.open("w", encoding="utf-8") as rollout_handle:
-            for index, record in enumerate(records, start=1):
+            for index, (original_index, record) in enumerate(indexed_records, start=1):
                 result = mine_one_sample(
                     record=record,
+                    original_index=original_index,
                     model=model,
                     processor=processor,
                     root_dir=root_dir,
@@ -66,11 +94,12 @@ def run_hard_subset_mining(config_path: Path, root_dir: Path) -> None:
                 rollout_handle.write(json.dumps(result, ensure_ascii=False) + "\n")
                 rollout_summaries.append(result)
                 if is_hard_sample(result):
-                    kept_records.append(build_subset_record(record, result, config))
+                    kept_records.append(build_subset_record(record, result, config, original_index))
 
-                if index == 1 or index % 25 == 0 or index == len(records):
+                if index == 1 or index % 25 == 0 or index == len(indexed_records):
                     print(
-                        f"[hard mining] {index}/{len(records)} "
+                        f"[hard mining shard {shard_id_value}/{num_shards_value}] "
+                        f"{index}/{len(indexed_records)} "
                         f"kept={len(kept_records)} last_std={result['group_reward_std']:.4f} "
                         f"last_correct_rate={result['group_correct_rate']:.4f}"
                     )
@@ -85,6 +114,7 @@ def run_hard_subset_mining(config_path: Path, root_dir: Path) -> None:
         kept_count=len(kept_records),
         config=config,
         elapsed_seconds=time.time() - started_at,
+        original_total_samples=original_total_samples,
     )
     write_json(output_summary, summary)
     print(json.dumps(summary, indent=2, ensure_ascii=False))
@@ -95,6 +125,7 @@ def run_hard_subset_mining(config_path: Path, root_dir: Path) -> None:
 
 def mine_one_sample(
     record: dict[str, Any],
+    original_index: int,
     model: Any,
     processor: Any,
     root_dir: Path,
@@ -157,6 +188,7 @@ def mine_one_sample(
     correct_rate = mean(correctness)
     return {
         "id": record["id"],
+        "original_index": original_index,
         "dataset": record.get("dataset", "geoqa"),
         "split": record.get("split", "train"),
         "image_path": record.get("image_path"),
@@ -275,6 +307,7 @@ def build_subset_record(
     record: dict[str, Any],
     result: dict[str, Any],
     config: dict[str, Any],
+    original_index: int,
 ) -> dict[str, Any]:
     subset_record = dict(record)
     metadata = dict(record.get("metadata") or {})
@@ -285,6 +318,9 @@ def build_subset_record(
             "hard_group_correct_rate": result["group_correct_rate"],
             "mining_num_generations": int(config["num_generations"]),
             "mining_temperature": float(config["temperature"]),
+            "original_index": original_index,
+            "mining_num_shards": int(config.get("num_shards", 1)),
+            "mining_shard_id": int(config.get("shard_id", 0)),
         }
     )
     subset_record["metadata"] = metadata
@@ -296,15 +332,20 @@ def build_summary(
     kept_count: int,
     config: dict[str, Any],
     elapsed_seconds: float,
+    original_total_samples: int | None = None,
 ) -> dict[str, Any]:
     total = len(rollout_summaries)
     std_positive = sum(result["group_reward_std"] > 0.0 for result in rollout_summaries)
     mixed_correct = sum(0.0 < result["group_correct_rate"] < 1.0 for result in rollout_summaries)
     return {
         "split": config.get("split", "train"),
+        "original_total_samples": original_total_samples if original_total_samples is not None else total,
         "total_samples": total,
         "kept_samples": kept_count,
         "keep_rate": kept_count / total if total else 0.0,
+        "num_shards": int(config.get("num_shards", 1)),
+        "shard_id": int(config.get("shard_id", 0)),
+        "output_suffix": config.get("output_suffix"),
         "num_generations": int(config["num_generations"]),
         "temperature": float(config["temperature"]),
         "max_new_tokens": int(config["max_new_tokens"]),
@@ -365,6 +406,27 @@ def population_std(values: list[float]) -> float:
 
 def resolve_path(root_dir: Path, path: Path) -> Path:
     return path if path.is_absolute() else root_dir / path
+
+
+def build_output_path(root_dir: Path, path: Path, config: dict[str, Any]) -> Path:
+    resolved = resolve_path(root_dir, path)
+    suffix_parts = []
+    if config.get("output_suffix"):
+        suffix_parts.append(str(config["output_suffix"]))
+    num_shards = int(config.get("num_shards", 1))
+    shard_id = int(config.get("shard_id", 0))
+    if num_shards > 1:
+        suffix_parts.append(f"shard{shard_id}of{num_shards}")
+    if not suffix_parts:
+        return resolved
+    return resolved.with_name(f"{resolved.stem}_{'_'.join(suffix_parts)}{resolved.suffix}")
+
+
+def validate_shard_args(num_shards: int, shard_id: int) -> None:
+    if num_shards < 1:
+        raise ValueError("num_shards must be >= 1")
+    if shard_id < 0 or shard_id >= num_shards:
+        raise ValueError("shard_id must satisfy 0 <= shard_id < num_shards")
 
 
 def display_path(path: Path, root_dir: Path) -> str:

@@ -421,6 +421,12 @@ Run the single-GPU GRPO pilot with group size 8:
 CUDA_VISIBLE_DEVICES=0 python scripts/11_train_grpo.py --config configs/grpo_pilot_g8.yaml
 ```
 
+Run the single-GPU GRPO pilot on the train-only hard subset:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 python scripts/11_train_grpo.py --config configs/grpo_hard_pilot.yaml
+```
+
 Expected outputs:
 
 ```text
@@ -430,6 +436,9 @@ logs/grpo_smoke/
 outputs/checkpoints/grpo_pilot_g8/
 outputs/checkpoints/grpo_pilot_g8/final_adapter/
 logs/grpo_pilot_g8/
+outputs/checkpoints/grpo_hard_pilot/
+outputs/checkpoints/grpo_hard_pilot/final_adapter/
+logs/grpo_hard_pilot/
 ```
 
 If `GRPOTrainer` fails to import, align the installed `trl` and `transformers`
@@ -449,10 +458,33 @@ Run the 200-sample smoke mining job:
 CUDA_VISIBLE_DEVICES=0 python scripts/12_mine_grpo_hard_subset.py --config configs/grpo_hard_mining.yaml
 ```
 
+Run the 1000-sample train-only mining job:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 python scripts/12_mine_grpo_hard_subset.py --config configs/grpo_hard_mining_1000.yaml
+```
+
+Run the 1000-sample train-only mining job with two GPU shards:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 python scripts/12_mine_grpo_hard_subset.py --config configs/grpo_hard_mining_1000.yaml --num_shards 2 --shard_id 0
+CUDA_VISIBLE_DEVICES=1 python scripts/12_mine_grpo_hard_subset.py --config configs/grpo_hard_mining_1000.yaml --num_shards 2 --shard_id 1
+python scripts/15_merge_grpo_hard_mining_shards.py --num_shards 2 --rollout_prefix outputs/grpo_hard_mining_train1000_rollouts --subset_prefix data/processed/grpo_geoqa_train_hard_1000 --summary_prefix outputs/grpo_hard_mining_train1000_summary
+```
+
 Expected outputs:
 
 ```text
 outputs/grpo_hard_mining_train_rollouts.jsonl
 data/processed/grpo_geoqa_train_hard.jsonl
 outputs/grpo_hard_mining_summary.json
+outputs/grpo_hard_mining_train1000_rollouts.jsonl
+data/processed/grpo_geoqa_train_hard_1000.jsonl
+outputs/grpo_hard_mining_train1000_summary.json
+outputs/grpo_hard_mining_train1000_rollouts_shard0of2.jsonl
+data/processed/grpo_geoqa_train_hard_1000_shard0of2.jsonl
+outputs/grpo_hard_mining_train1000_summary_shard0of2.json
+outputs/grpo_hard_mining_train1000_rollouts_merged.jsonl
+data/processed/grpo_geoqa_train_hard_1000_merged.jsonl
+outputs/grpo_hard_mining_train1000_summary_merged.json
 ```
