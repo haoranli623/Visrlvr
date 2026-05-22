@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
 import re
 import sys
 import time
@@ -11,8 +12,10 @@ from pathlib import Path
 from typing import Any
 
 from PIL import Image
+import torch
 
 from src.model_utils import (
+    get_model_input_device,
     is_cuda_oom,
     load_qwen25vl_model_and_processor,
     load_yaml,
@@ -40,6 +43,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--shard_id", type=int, default=0)
     parser.add_argument("--output_suffix", type=str, default=None)
     parser.add_argument("--adapter_path", type=Path, default=None)
+    parser.add_argument(
+        "--ablation_mode",
+        choices=["normal", "text_only", "image_shuffled"],
+        default=None,
+    )
+    parser.add_argument("--shuffle_seed", type=int, default=None)
     return parser.parse_args(argv)
 
 
@@ -66,6 +75,12 @@ def main(argv: list[str] | None = None) -> int:
     adapter_path = resolve_path(args.adapter_path) if args.adapter_path else None
     adapter_tag = build_adapter_tag(adapter_path) if adapter_path else None
     output_suffix = args.output_suffix or adapter_tag
+    ablation_mode = args.ablation_mode or config.get("ablation_mode", "normal")
+    if ablation_mode not in {"normal", "text_only", "image_shuffled"}:
+        raise ValueError(f"Unsupported ablation_mode: {ablation_mode}")
+    shuffle_seed = args.shuffle_seed
+    if shuffle_seed is None:
+        shuffle_seed = int(config.get("shuffle_seed", 42))
 
     splits = list(VALID_SPLITS) if args.split == "all" else [args.split]
     print("Loading Qwen2.5-VL zero-shot model...")
@@ -78,7 +93,7 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"Loaded {model_config['model_name']} with max_pixels={model_config['max_pixels']}, "
         f"temperature={temperature}, max_new_tokens={max_new_tokens}, "
-        f"prompt_version={prompt_version}{adapter_message}."
+        f"prompt_version={prompt_version}, ablation_mode={ablation_mode}{adapter_message}."
     )
 
     all_metrics = {}
@@ -97,6 +112,8 @@ def main(argv: list[str] | None = None) -> int:
             shard_id=args.shard_id,
             output_suffix=output_suffix,
             adapter_path=adapter_path,
+            ablation_mode=ablation_mode,
+            shuffle_seed=shuffle_seed,
         )
         all_metrics[split] = split_metrics
 
@@ -111,6 +128,8 @@ def main(argv: list[str] | None = None) -> int:
         "num_shards": args.num_shards,
         "shard_id": args.shard_id,
         "output_suffix": output_suffix,
+        "ablation_mode": ablation_mode,
+        "shuffle_seed": shuffle_seed if ablation_mode == "image_shuffled" else None,
         "splits": all_metrics,
         "overall": aggregate_metrics(all_metrics),
     }
@@ -119,6 +138,8 @@ def main(argv: list[str] | None = None) -> int:
         num_shards=args.num_shards,
         shard_id=args.shard_id,
         output_suffix=output_suffix,
+        ablation_mode=ablation_mode,
+        shuffle_seed=shuffle_seed,
     )
     with metrics_path.open("w", encoding="utf-8") as handle:
         json.dump(metrics, handle, indent=2, ensure_ascii=False)
@@ -142,9 +163,15 @@ def evaluate_geoqa_split(
     shard_id: int,
     output_suffix: str | None,
     adapter_path: Path | None,
+    ablation_mode: str,
+    shuffle_seed: int,
 ) -> dict[str, Any]:
     split_path = resolve_path(Path(config["data"][split]))
     all_records = read_jsonl(split_path)
+    if ablation_mode == "image_shuffled":
+        shuffled_image_paths = build_shuffled_image_paths(all_records, shuffle_seed)
+    else:
+        shuffled_image_paths = [record.get("image_path") for record in all_records]
     indexed_records = list(enumerate(all_records))
     if num_shards > 1:
         indexed_records = [
@@ -161,6 +188,8 @@ def evaluate_geoqa_split(
         num_shards=num_shards,
         shard_id=shard_id,
         output_suffix=output_suffix,
+        ablation_mode=ablation_mode,
+        shuffle_seed=shuffle_seed,
     )
     stats = {
         "split": split,
@@ -170,6 +199,8 @@ def evaluate_geoqa_split(
         "num_shards": num_shards,
         "shard_id": shard_id,
         "adapter_path": display_path(adapter_path) if adapter_path else None,
+        "ablation_mode": ablation_mode,
+        "shuffle_seed": shuffle_seed if ablation_mode == "image_shuffled" else None,
         "correct": 0,
         "parsed": 0,
         "formatted": 0,
@@ -189,6 +220,9 @@ def evaluate_geoqa_split(
                 max_new_tokens=max_new_tokens,
                 prompt_version=prompt_version,
                 adapter_path=adapter_path,
+                ablation_mode=ablation_mode,
+                used_image_path=shuffled_image_paths[original_index],
+                shuffle_seed=shuffle_seed,
             )
             update_stats(stats, result)
             handle.write(json.dumps(result, ensure_ascii=False) + "\n")
@@ -197,7 +231,8 @@ def evaluate_geoqa_split(
                 accuracy = stats["correct"] / index if index else 0.0
                 print(
                     f"[{split} shard {shard_id}/{num_shards}] "
-                    f"{index}/{len(indexed_records)} accuracy={accuracy:.4f}"
+                    f"{index}/{len(indexed_records)} accuracy={accuracy:.4f} "
+                    f"ablation={ablation_mode}"
                 )
 
     metrics = finalize_stats(stats, elapsed_seconds=time.time() - started_at)
@@ -214,6 +249,9 @@ def evaluate_one_record(
     max_new_tokens: int,
     prompt_version: str,
     adapter_path: Path | None,
+    ablation_mode: str,
+    used_image_path: str | None,
+    shuffle_seed: int,
 ) -> dict[str, Any]:
     prompt = build_geoqa_zero_shot_prompt(
         record["question"],
@@ -222,17 +260,32 @@ def evaluate_one_record(
     )
     prediction = ""
     inference_error = None
+    original_image_path = record.get("image_path")
+    effective_image_path = original_image_path
+    if ablation_mode == "text_only":
+        effective_image_path = None
+    elif ablation_mode == "image_shuffled":
+        effective_image_path = used_image_path
 
     try:
-        image = load_image(resolve_path(Path(record["image_path"])))
-        prediction = generate_qwen25vl_response(
-            model=model,
-            processor=processor,
-            image=image,
-            prompt=prompt,
-            max_new_tokens=max_new_tokens,
-            temperature=temperature,
-        )
+        if ablation_mode == "text_only":
+            prediction = generate_qwen25vl_text_response(
+                model=model,
+                processor=processor,
+                prompt=prompt,
+                max_new_tokens=max_new_tokens,
+                temperature=temperature,
+            )
+        else:
+            image = load_image(resolve_path(Path(effective_image_path)))
+            prediction = generate_qwen25vl_response(
+                model=model,
+                processor=processor,
+                image=image,
+                prompt=prompt,
+                max_new_tokens=max_new_tokens,
+                temperature=temperature,
+            )
         verifier_result = verify_answer(prediction, record["answer"])
     except Exception as exc:
         inference_error = repr(exc)
@@ -246,7 +299,7 @@ def evaluate_one_record(
             "error": inference_error,
         }
 
-    return {
+    result = {
         "id": record["id"],
         "split": record["split"],
         "original_index": original_index,
@@ -266,6 +319,59 @@ def evaluate_one_record(
         "has_answer_tag": bool(ANSWER_TAG_RE.search(prediction)),
         "output_chars": len(prediction),
     }
+    if ablation_mode != "normal":
+        result.update(
+            {
+                "ablation_mode": ablation_mode,
+                "original_image_path": original_image_path,
+                "used_image_path": effective_image_path,
+                "shuffle_seed": shuffle_seed if ablation_mode == "image_shuffled" else None,
+            }
+        )
+    return result
+
+
+def generate_qwen25vl_text_response(
+    model: Any,
+    processor: Any,
+    prompt: str,
+    max_new_tokens: int = 512,
+    temperature: float = 0.0,
+) -> str:
+    """Run one text-only generation call through the same Qwen chat template."""
+
+    messages = [{"role": "user", "content": [{"type": "text", "text": prompt}]}]
+    text = processor.apply_chat_template(
+        messages,
+        tokenize=False,
+        add_generation_prompt=True,
+    )
+    inputs = processor(
+        text=[text],
+        padding=True,
+        return_tensors="pt",
+    )
+    inputs = inputs.to(get_model_input_device(model))
+
+    generation_kwargs: dict[str, Any] = {
+        "max_new_tokens": max_new_tokens,
+        "do_sample": temperature > 0,
+    }
+    if temperature > 0:
+        generation_kwargs["temperature"] = temperature
+
+    with torch.inference_mode():
+        generated_ids = model.generate(**inputs, **generation_kwargs)
+
+    trimmed_ids = [
+        output_ids[len(input_ids) :]
+        for input_ids, output_ids in zip(inputs.input_ids, generated_ids, strict=False)
+    ]
+    return processor.batch_decode(
+        trimmed_ids,
+        skip_special_tokens=True,
+        clean_up_tokenization_spaces=False,
+    )[0].strip()
 
 
 def update_stats(stats: dict[str, Any], result: dict[str, Any]) -> None:
@@ -285,6 +391,8 @@ def finalize_stats(stats: dict[str, Any], elapsed_seconds: float) -> dict[str, A
         "num_shards": stats["num_shards"],
         "shard_id": stats["shard_id"],
         "adapter_path": stats["adapter_path"],
+        "ablation_mode": stats["ablation_mode"],
+        "shuffle_seed": stats["shuffle_seed"],
         "total_samples": total,
         "accuracy": stats["correct"] / total if total else 0.0,
         "parse_rate": stats["parsed"] / total if total else 0.0,
@@ -300,6 +408,8 @@ def aggregate_metrics(split_metrics: dict[str, dict[str, Any]]) -> dict[str, Any
     if total == 0:
         return {
             "total_samples": 0,
+            "ablation_mode": None,
+            "shuffle_seed": None,
             "accuracy": 0.0,
             "parse_rate": 0.0,
             "format_rate": 0.0,
@@ -309,6 +419,8 @@ def aggregate_metrics(split_metrics: dict[str, dict[str, Any]]) -> dict[str, Any
 
     return {
         "total_samples": total,
+        "ablation_mode": next(iter(split_metrics.values())).get("ablation_mode"),
+        "shuffle_seed": next(iter(split_metrics.values())).get("shuffle_seed"),
         "accuracy": weighted_average(split_metrics, "accuracy", total),
         "parse_rate": weighted_average(split_metrics, "parse_rate", total),
         "format_rate": weighted_average(split_metrics, "format_rate", total),
@@ -339,6 +451,28 @@ def load_image(path: Path) -> Image.Image:
         raise FileNotFoundError(f"Missing image file: {path}")
     with Image.open(path) as image:
         return image.convert("RGB")
+
+
+def build_shuffled_image_paths(records: list[dict[str, Any]], shuffle_seed: int) -> list[str | None]:
+    image_paths = [record.get("image_path") for record in records]
+    if len(image_paths) <= 1:
+        return image_paths
+
+    shuffled_indices = list(range(len(image_paths)))
+    random.Random(shuffle_seed).shuffle(shuffled_indices)
+    if any(index == shuffled_index for index, shuffled_index in enumerate(shuffled_indices)):
+        shuffled_indices = derange_indices(len(image_paths), shuffle_seed)
+    return [image_paths[index] for index in shuffled_indices]
+
+
+def derange_indices(count: int, shuffle_seed: int) -> list[int]:
+    indices = list(range(count))
+    for attempt in range(100):
+        shuffled = indices[:]
+        random.Random(shuffle_seed + attempt + 1).shuffle(shuffled)
+        if all(index != shuffled_index for index, shuffled_index in enumerate(shuffled)):
+            return shuffled
+    return indices[1:] + indices[:1]
 
 
 def resolve_path(path: Path) -> Path:
@@ -374,12 +508,16 @@ def build_predictions_filename(
     num_shards: int = 1,
     shard_id: int = 0,
     output_suffix: str | None = None,
+    ablation_mode: str = "normal",
+    shuffle_seed: int | None = None,
 ) -> str:
     suffix = build_output_suffix(
         prompt_version=prompt_version,
         num_shards=num_shards,
         shard_id=shard_id,
         output_suffix=output_suffix,
+        ablation_mode=ablation_mode,
+        shuffle_seed=shuffle_seed,
     )
     return f"zero_shot_geoqa_{split}_predictions_{suffix}.jsonl"
 
@@ -389,12 +527,16 @@ def build_metrics_filename(
     num_shards: int = 1,
     shard_id: int = 0,
     output_suffix: str | None = None,
+    ablation_mode: str = "normal",
+    shuffle_seed: int | None = None,
 ) -> str:
     suffix = build_output_suffix(
         prompt_version=prompt_version,
         num_shards=num_shards,
         shard_id=shard_id,
         output_suffix=output_suffix,
+        ablation_mode=ablation_mode,
+        shuffle_seed=shuffle_seed,
     )
     return f"zero_shot_geoqa_metrics_{suffix}.json"
 
@@ -404,10 +546,16 @@ def build_output_suffix(
     num_shards: int,
     shard_id: int,
     output_suffix: str | None,
+    ablation_mode: str = "normal",
+    shuffle_seed: int | None = None,
 ) -> str:
     parts = [prompt_version]
     if output_suffix:
         parts.append(output_suffix)
+    if ablation_mode != "normal":
+        parts.append(ablation_mode)
+        if ablation_mode == "image_shuffled" and shuffle_seed is not None:
+            parts.append(f"seed{shuffle_seed}")
     if num_shards > 1:
         parts.append(f"shard{shard_id}of{num_shards}")
     return "_".join(parts)

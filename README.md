@@ -285,6 +285,40 @@ Evaluate a PEFT LoRA adapter, such as the Stage 5 smoke SFT adapter:
 python scripts/05_eval_zero_shot_geoqa.py --split dev --max_samples 20 --adapter_path outputs/checkpoints/sft_smoke/final_adapter
 ```
 
+Evaluation ablations can test whether the model relies on visual information or
+language-only shortcuts. `text_only` removes the image from the model input while
+keeping the question and choices unchanged. `image_shuffled` keeps the question
+and choices but replaces the image with a deterministic same-split shuffled
+image.
+
+SFT full adapter dev text-only ablation:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 python scripts/05_eval_zero_shot_geoqa.py --split dev --prompt_version v1 --adapter_path outputs/checkpoints/sft_full/final_adapter --ablation_mode text_only
+```
+
+SFT full adapter dev image-shuffled ablation:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 python scripts/05_eval_zero_shot_geoqa.py --split dev --prompt_version v1 --adapter_path outputs/checkpoints/sft_full/final_adapter --ablation_mode image_shuffled --shuffle_seed 42
+```
+
+Two-GPU sharded SFT full adapter dev text-only ablation:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 python scripts/05_eval_zero_shot_geoqa.py --split dev --prompt_version v1 --adapter_path outputs/checkpoints/sft_full/final_adapter --ablation_mode text_only --num_shards 2 --shard_id 0
+CUDA_VISIBLE_DEVICES=1 python scripts/05_eval_zero_shot_geoqa.py --split dev --prompt_version v1 --adapter_path outputs/checkpoints/sft_full/final_adapter --ablation_mode text_only --num_shards 2 --shard_id 1
+python scripts/07_merge_zero_shot_shards.py --split dev --prompt_version v1 --num_shards 2 --adapter_tag sft_full --ablation_mode text_only
+```
+
+Two-GPU sharded SFT full adapter dev image-shuffled ablation:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 python scripts/05_eval_zero_shot_geoqa.py --split dev --prompt_version v1 --adapter_path outputs/checkpoints/sft_full/final_adapter --ablation_mode image_shuffled --shuffle_seed 42 --num_shards 2 --shard_id 0
+CUDA_VISIBLE_DEVICES=1 python scripts/05_eval_zero_shot_geoqa.py --split dev --prompt_version v1 --adapter_path outputs/checkpoints/sft_full/final_adapter --ablation_mode image_shuffled --shuffle_seed 42 --num_shards 2 --shard_id 1
+python scripts/07_merge_zero_shot_shards.py --split dev --prompt_version v1 --num_shards 2 --adapter_tag sft_full --ablation_mode image_shuffled --shuffle_seed 42
+```
+
 Expected outputs:
 
 ```text
@@ -296,13 +330,21 @@ outputs/zero_shot_geoqa_dev_predictions_{prompt_version}_merged.jsonl
 outputs/zero_shot_geoqa_metrics_{prompt_version}_merged.json
 outputs/zero_shot_geoqa_dev_predictions_{prompt_version}_sft_smoke.jsonl
 outputs/zero_shot_geoqa_metrics_{prompt_version}_sft_smoke.json
+outputs/zero_shot_geoqa_dev_predictions_{prompt_version}_sft_full_text_only.jsonl
+outputs/zero_shot_geoqa_dev_predictions_{prompt_version}_sft_full_image_shuffled_seed42.jsonl
+outputs/zero_shot_geoqa_dev_predictions_{prompt_version}_sft_full_text_only_merged.jsonl
+outputs/zero_shot_geoqa_metrics_{prompt_version}_sft_full_text_only_merged.json
+outputs/zero_shot_geoqa_dev_predictions_{prompt_version}_sft_full_image_shuffled_seed42_merged.jsonl
+outputs/zero_shot_geoqa_metrics_{prompt_version}_sft_full_image_shuffled_seed42_merged.json
 ```
 
 Metrics include accuracy, parse rate, answer-tag format rate, average output
-length, total samples, failed inference count, and `adapter_path` when an
-adapter is provided. If CUDA runs out of memory, reduce `max_pixels` in
-`configs/eval_zero_shot_geoqa.yaml`, lower `--max_new_tokens`, or run a smaller
-`--max_samples` smoke test first.
+length, total samples, failed inference count, `ablation_mode`, `shuffle_seed`
+for image-shuffled runs, and `adapter_path` when an adapter is provided.
+Ablation prediction JSONL records include `original_image_path`,
+`used_image_path`, `ablation_mode`, and `shuffle_seed` for analysis. If CUDA runs
+out of memory, reduce `max_pixels` in `configs/eval_zero_shot_geoqa.yaml`, lower
+`--max_new_tokens`, or run a smaller `--max_samples` smoke test first.
 
 ## SFT Data Construction
 

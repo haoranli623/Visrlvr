@@ -22,6 +22,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--prompt_version", choices=["v1", "v2"], required=True)
     parser.add_argument("--num_shards", type=int, required=True)
     parser.add_argument("--adapter_tag", type=str, default=None)
+    parser.add_argument(
+        "--ablation_mode",
+        choices=["normal", "text_only", "image_shuffled"],
+        default="normal",
+    )
+    parser.add_argument("--shuffle_seed", type=int, default=42)
     parser.add_argument("--output_dir", type=Path, default=ROOT_DIR / "outputs")
     return parser.parse_args()
 
@@ -40,6 +46,8 @@ def main() -> int:
             num_shards=args.num_shards,
             shard_id=shard_id,
             output_suffix=args.adapter_tag,
+            ablation_mode=args.ablation_mode,
+            shuffle_seed=args.shuffle_seed,
         )
         shard_records = read_jsonl(shard_path)
         for record in shard_records:
@@ -50,7 +58,12 @@ def main() -> int:
     check_duplicate_ids(records)
     records = sort_records(records)
 
-    merged_suffix = build_merged_suffix(args.prompt_version, args.adapter_tag)
+    merged_suffix = build_merged_suffix(
+        prompt_version=args.prompt_version,
+        adapter_tag=args.adapter_tag,
+        ablation_mode=args.ablation_mode,
+        shuffle_seed=args.shuffle_seed,
+    )
     predictions_path = output_dir / (
         f"zero_shot_geoqa_{args.split}_predictions_{merged_suffix}.jsonl"
     )
@@ -63,6 +76,8 @@ def main() -> int:
         prompt_version=args.prompt_version,
         num_shards=args.num_shards,
         adapter_tag=args.adapter_tag,
+        ablation_mode=args.ablation_mode,
+        shuffle_seed=args.shuffle_seed,
     )
     with metrics_path.open("w", encoding="utf-8") as handle:
         json.dump(metrics, handle, indent=2, ensure_ascii=False)
@@ -120,6 +135,8 @@ def build_merged_metrics(
     prompt_version: str,
     num_shards: int,
     adapter_tag: str | None,
+    ablation_mode: str,
+    shuffle_seed: int,
 ) -> dict[str, Any]:
     total = len(records)
     correct = sum(bool(record.get("is_correct")) for record in records)
@@ -133,6 +150,8 @@ def build_merged_metrics(
         "original_split": split,
         "num_shards": num_shards,
         "adapter_tag": adapter_tag,
+        "ablation_mode": ablation_mode,
+        "shuffle_seed": shuffle_seed if ablation_mode == "image_shuffled" else None,
         "merged": True,
         "total_samples": total,
         "accuracy": safe_divide(correct, total),
@@ -145,6 +164,8 @@ def build_merged_metrics(
         "prompt_version": prompt_version,
         "num_shards": num_shards,
         "adapter_tag": adapter_tag,
+        "ablation_mode": ablation_mode,
+        "shuffle_seed": shuffle_seed if ablation_mode == "image_shuffled" else None,
         "merged": True,
         "splits": {split: split_metrics},
         "overall": {
@@ -154,6 +175,8 @@ def build_merged_metrics(
             "format_rate": split_metrics["format_rate"],
             "avg_output_chars": split_metrics["avg_output_chars"],
             "failed_inference_count": failed,
+            "ablation_mode": ablation_mode,
+            "shuffle_seed": shuffle_seed if ablation_mode == "image_shuffled" else None,
         },
     }
 
@@ -162,10 +185,19 @@ def safe_divide(numerator: float, denominator: float) -> float:
     return numerator / denominator if denominator else 0.0
 
 
-def build_merged_suffix(prompt_version: str, adapter_tag: str | None) -> str:
+def build_merged_suffix(
+    prompt_version: str,
+    adapter_tag: str | None,
+    ablation_mode: str,
+    shuffle_seed: int,
+) -> str:
     parts = [prompt_version]
     if adapter_tag:
         parts.append(adapter_tag)
+    if ablation_mode != "normal":
+        parts.append(ablation_mode)
+        if ablation_mode == "image_shuffled":
+            parts.append(f"seed{shuffle_seed}")
     parts.append("merged")
     return "_".join(parts)
 
