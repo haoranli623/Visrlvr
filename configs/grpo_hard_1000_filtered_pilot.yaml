@@ -1,0 +1,37 @@
+model:
+  model_name: Qwen/Qwen2.5-VL-3B-Instruct
+  adapter_path: outputs/checkpoints/sft_full/final_adapter
+  torch_dtype: auto
+  use_flash_attention: false
+  device_map:
+  max_pixels: 401408
+  freeze_vision_tower: true
+
+data:
+  train_path: data/processed/grpo_geoqa_train_hard_1000_filtered.jsonl
+  max_train_samples: 435
+  prompt_version: v1
+
+training:
+  output_dir: outputs/checkpoints/grpo_hard_1000_filtered_pilot
+  logging_dir: logs/grpo_hard_1000_filtered_pilot
+  max_steps: 200
+  per_device_train_batch_size: 1
+  gradient_accumulation_steps: 1
+  num_generations: 4
+  max_prompt_length: 1024
+  max_completion_length: 256
+  learning_rate: 5.0e-7
+  temperature: 1.0
+  gradient_checkpointing: true
+  save_strategy: steps
+  save_steps: 50
+  save_total_limit: 2
+  logging_steps: 1
+  bf16: auto
+  fp16: auto
+  deepspeed:
+  report_to: wandb
+  wandb_project: visrlvr
+  run_name: grpo_hard_1000_filtered_pilot_qwen25vl3b_geoqa_sft_init
+  dataloader_num_workers: 0
