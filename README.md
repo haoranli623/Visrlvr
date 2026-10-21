@@ -5,11 +5,6 @@ Qwen2.5-VL-3B, GRPO, and rule-based verifiable rewards on GeoQA geometry
 questions, with downstream transfer evaluation on an out-of-distribution
 MathVista subset.
 
-This repository is currently at **Stage 5**: repository scaffold, environment
-smoke test, data preparation infrastructure, rule-based verifier/reward
-functions, zero-shot GeoQA evaluation, SFT data construction, and SFT training
-smoke-test infrastructure. It does not run GRPO or reinforcement learning.
-
 ## Setup
 
 Create the conda environment:
